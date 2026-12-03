@@ -17,20 +17,32 @@
 int main() {
     std::signal(SIGPIPE, SIG_IGN);
 
+    //this sets up the socket for AF_INET = ipv4, SOCK_STREAM = TCP, 0 = use default protocol for this pair (ipv4+SOCK_STREAM)
     int srv = socket(AF_INET, SOCK_STREAM, 0);
+
     int opt = 1;
+    //adds the SO_REUSEADDR option to the srv socket,
+    //which lets to reconnect to the same socket/port
+    //prevents: "Address already in use"
     setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    
+    //just makes the socket non-blocking, so accept() returns -1 if no one is knocking.
+    //allows the endless loop of accept() and new clients without freezing
     fcntl(srv, F_SETFL, O_NONBLOCK);
 
     sockaddr_in addr;
     std::memset(&addr, 0, sizeof(addr));
+    //addr setup...sets the ipv4, listen on all interfaces and on port 6667
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
     addr.sin_port = htons(6667);
 
+    //attaches the socket to the port and address.
     bind(srv, reinterpret_cast<sockaddr *>(&addr), sizeof(addr));
+    //creates a passive listening socket. 16 is number of connections in queue
     listen(srv, 16);
 
+    //array of clients
     std::vector<int> clients;
 
     while (true) {
