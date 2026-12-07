@@ -9,82 +9,113 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-//The server opens a non-blocking TCP socket on port 6667 and uses poll() inside an infinite loop
-//to watch for incoming connections and readable client sockets. When a client connects, 
-//accept() creates a dedicated non-blocking client socket, adds it to clients, and sends "Hello!\r\n".
-//On each loop tick, poll() wakes up when data arrives or a client disconnects,
-//and recv() either prints the received bytes or closes and removes the client socket.
-int main() {
+#include <cstdlib>
+#include <cerrno>
+#include <string>
+#include <exception>
+
+#include "Server.hpp"
+
+int main(int argc, char **argv) {
+    if (argc != 3) {
+        std::cerr << "Usage: " << argv[0] << " <port> <password>" << '\n';
+        return 1;
+    }
+
+    char *end;
+    errno = 0;
+    long port = std::strtol(argv[1], &end, 10);
+    
+    // ERANGE stands for "Error: Result out of RANGE"
+    if (end == argv[1] || *end != '\0' || errno == ERANGE || port < 1 || port > 65535) {
+        std::cerr << "Error: Invalid port '" << argv[1] << "'" << '\n';
+        return 1;
+    }
+
+    std::string password = argv[2];
+    if (password.empty()) {
+        std::cerr << "Error: password must not be empty" << '\n';
+        return 1;
+    }
+
+    // ignore SIGPIPE: send() to a disconnected client returns -1 instead of killing the server
+    // e.g. Alice crashes, Bob writes to #general, server forwards it to Alice's dead fd
     std::signal(SIGPIPE, SIG_IGN);
 
-    //this sets up the socket for AF_INET = ipv4, SOCK_STREAM = TCP, 0 = use default protocol for this pair (ipv4+SOCK_STREAM)
-    int srv = socket(AF_INET, SOCK_STREAM, 0);
+    try {
+        // Creates the server object.
+        Server server(static_cast<int>(port), password);
+        server.init();
+        int srv = server.getFd();
 
-    int opt = 1;
-    //adds the SO_REUSEADDR option to the srv socket,
-    //which lets to reconnect to the same socket/port
-    //prevents: "Address already in use"
-    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-    
-    //just makes the socket non-blocking, so accept() returns -1 if no one is knocking.
-    //allows the endless loop of accept() and new clients without freezing
-    fcntl(srv, F_SETFL, O_NONBLOCK);
+        // clients holds the fd of every connected client
+        std::vector<int> clients;
 
-    sockaddr_in addr;
-    std::memset(&addr, 0, sizeof(addr));
-    //addr setup...sets the ipv4, listen on all interfaces and on port 6667
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    addr.sin_port = htons(6667);
+        while (true) {
+            // start building the list of fds that poll() should watch
+            std::vector<pollfd> pfds;
+            // {which fd to watch?, is there something to read?, the result - starts at 0}
+            pollfd p = {srv, POLLIN, 0};
+            // adds it to the list.
+            pfds.push_back(p);
 
-    //attaches the socket to the port and address.
-    bind(srv, reinterpret_cast<sockaddr *>(&addr), sizeof(addr));
-    //creates a passive listening socket. 16 is number of connections in queue
-    listen(srv, 16);
-
-    //array of clients
-    std::vector<int> clients;
-
-    while (true) {
-        std::vector<pollfd> pfds;
-        pollfd p = {srv, POLLIN, 0};
-        pfds.push_back(p);
-
-        for (size_t i = 0; i < clients.size(); ++i) {
-            pollfd cp = {clients[i], POLLIN, 0};
-            pfds.push_back(cp);
-        }
-
-        poll(&pfds[0], pfds.size(), -1);
-
-        if (pfds[0].revents & POLLIN) {
-            int c = accept(srv, NULL, NULL);
-            if (c >= 0) {
-                fcntl(c, F_SETFL, O_NONBLOCK);
-                clients.push_back(c);
-                const char *hi = "Hello!\r\n";
-                send(c, hi, std::strlen(hi), 0);
+            // loop adds every client to the poll() list.
+            for (size_t i = 0; i < clients.size(); ++i) {
+                pollfd cp = {clients[i], POLLIN, 0};
+                pfds.push_back(cp);
             }
-        }
 
-        for (size_t i = 0; i + 1 < pfds.size(); ++i) {
-            if (pfds[i + 1].revents & POLLIN) {
-                char buf[256];
-                ssize_t n = recv(pfds[i + 1].fd, buf, sizeof(buf) - 1, 0);
-                if (n <= 0) {
-                    int fd = pfds[i + 1].fd;
-                    close(fd);
-                    for (size_t j = 0; j < clients.size(); ++j) {
-                        if (clients[j] == fd) {
-                            clients.erase(clients.begin() + j);
-                            break;
+            // Server waits. The program sleeps here until at least one socket needs attentio
+            // -1 wait forever
+            poll(&pfds[0], pfds.size(), -1);
+
+            // POLLIN - client is waiting to be accepted
+            if (pfds[0].revents & POLLIN) {
+                // takes the first connection off that queue
+                // and creates a new socket for it.
+                // It returns that socket's fd, stored in c.
+                int c = accept(srv, NULL, NULL);
+                if (c >= 0) {
+                    // makes the new client's socket non-blocking
+                    fcntl(c, F_SETFL, O_NONBLOCK);
+                    clients.push_back(c);
+                    // test: log new connections
+                    std::cout << "client " << c << " connected" << std::endl;
+                    const char *hi = "Hello!\r\n";
+                    send(c, hi, std::strlen(hi), 0);
+                }
+            }
+
+            // reads from every client that has something to say,
+            for (size_t i = 0; i + 1 < pfds.size(); ++i) {
+                if (pfds[i + 1].revents & POLLIN) {
+                    char buf[512];
+                    // This line reads the bytes a client sent into buf
+                    // and stores how many it got in n.
+                    ssize_t n = recv(pfds[i + 1].fd, buf, sizeof(buf) - 1, 0);
+
+                    // or removes the ones that have left
+                    if (n <= 0) {
+                        int fd = pfds[i + 1].fd;
+                        close(fd);
+                        // test: log disconnections
+                        std::cout << "client " << fd << " disconnected" << std::endl;
+                        for (size_t j = 0; j < clients.size(); ++j) {
+                            if (clients[j] == fd) {
+                                clients.erase(clients.begin() + j);
+                                break;
+                            }
                         }
+                    } else {
+                        // the line that finishes the string
+                        buf[n] = '\0';
+                        std::cout << "got: " << buf;
                     }
-                } else {
-                    buf[n] = '\0';
-                    std::cout << "got: " << buf;
                 }
             }
         }
+    } catch (const std::exception &e) {
+        std::cerr << "Error: " << e.what() << '\n';
+        return 1;
     }
 }
