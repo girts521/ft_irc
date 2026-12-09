@@ -9,6 +9,12 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <poll.h>
+
+#include <iostream>
+#include <utility>
+#include <vector>
+
 static void throwSysError(const std::string &what) {
 	throw std::runtime_error(what + ": " + std::strerror(errno));
 }
@@ -16,8 +22,49 @@ static void throwSysError(const std::string &what) {
 Server::Server(int port, const std::string& password) : _port(port), _password(password), _fd(-1) {}
 
 Server::~Server() {
+	// close every client still connected, then the listening socket
+	for (std::map<int, Client>::iterator it = _clients.begin(); it != _clients.end(); ++it)
+		close(it->first);
 	if (_fd >= 0)
 		close(_fd);
+}
+
+// called by run() when a new client is waiting to connect
+void Server::acceptClient() {
+	// new socket for the client, -1 if it already left
+	int c = accept(_fd, NULL, NULL);
+	if (c >= 0) {
+		// non-blocking, so recv()/send() never freeze the server
+		fcntl(c, F_SETFL, O_NONBLOCK);
+		// store the client by its fd (Client(c) because ctor is explicit)
+		_clients.insert(std::make_pair(c, Client(c)));
+		// test: log new connections
+		std::cout << "client " << c << " connected" << std::endl;
+		const char *hi = "Hello!\r\n";
+		send(c, hi, std::strlen(hi), 0);
+	}
+}
+
+void Server::handleClientData(int fd) {
+	char buf[512];
+	// reads the bytes the client sent into buf, n = how many
+	ssize_t n = recv(fd, buf, sizeof(buf) - 1, 0);
+
+	// 0 = client closed the connection, -1 = error
+	if (n <= 0) {
+		removeClient(fd);
+		return;
+	}
+	// the line that finishes the string
+	buf[n] = '\0';
+	std::cout << "got: " << buf;
+}
+
+void Server::removeClient(int fd) {
+	close(fd);
+	// test: log disconnections
+	std::cout << "client " << fd << " disconnected" << std::endl;
+	_clients.erase(fd);
 }
 
 void Server::init() {
@@ -59,6 +106,37 @@ void Server::init() {
 		throwSysError("listen");
 }
 
-int Server::getFd() const {
-	return _fd;
+// main loop: wait with poll(), then handle whichever sockets are ready
+void Server::run() {
+	while (true) {
+		// list of fds poll() should watch: server first, then every client
+		std::vector<pollfd> pfds;
+		// {which fd to watch?, is there something to read?, the result - starts at 0}
+		pollfd p = {_fd, POLLIN, 0};
+		pfds.push_back(p);
+
+		// it->first is the client's fd (the map key)
+		for (std::map<int, Client>::iterator it = _clients.begin(); it != _clients.end(); ++it) {
+			pollfd cp = {it->first, POLLIN, 0};
+			pfds.push_back(cp);
+		}
+
+		// sleeps until at least one socket needs attention (-1 = wait forever)
+		if (poll(&pfds[0], pfds.size(), -1) < 0) {
+			// interrupted by a signal: just poll again
+			if (errno == EINTR)
+				continue;
+			throwSysError("poll");
+		}
+
+		// POLLIN on the server socket: a client is waiting to be accepted
+		if (pfds[0].revents & POLLIN)
+			acceptClient();
+
+		for (size_t i = 1; i < pfds.size(); ++i) {
+			if (pfds[i].revents & POLLIN) {
+				handleClientData(pfds[i].fd);
+			}
+		}
+	}
 }
