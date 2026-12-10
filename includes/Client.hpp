@@ -14,6 +14,7 @@ class Client {
 		std::string	_hostname;
 		bool		_passOk;
 		bool		_registered;
+		bool		_discarding;	// dropping an over-long line until its '\n'
 
 	public:
 		Client();

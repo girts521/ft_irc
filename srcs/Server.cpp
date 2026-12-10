@@ -4,6 +4,7 @@
 #include <cstring>
 #include <stdexcept>
 
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -32,37 +33,52 @@ Server::~Server() {
 // called by run() when a new client is waiting to connect
 void Server::acceptClient() {
 	// new socket for the client, -1 if it already left
-	int c = accept(_fd, NULL, NULL);
+	// addr gets the client's IP, used as its hostname in "nick!user@host"
+	sockaddr_in addr;
+	socklen_t len = sizeof(addr);
+	int c = accept(_fd, reinterpret_cast<sockaddr *>(&addr), &len);
 	if (c >= 0) {
 		// non-blocking, so recv()/send() never freeze the server
 		fcntl(c, F_SETFL, O_NONBLOCK);
 		// store the client by its fd (Client(c) because ctor is explicit)
-		_clients.insert(std::make_pair(c, Client(c)));
+		Client client(c);
+		client.setHostname(inet_ntoa(addr.sin_addr));
+		_clients.insert(std::make_pair(c, client));
 		// test: log new connections
-		std::cout << "client " << c << " connected" << std::endl;
-		const char *hi = "Hello!\r\n";
-		send(c, hi, std::strlen(hi), 0);
+		std::cout << "client " << c << " connected from " << client.getHostname() << std::endl;
 	}
 }
 
 void Server::handleClientData(int fd) {
 	char buf[512];
 	// reads the bytes the client sent into buf, n = how many
-	ssize_t n = recv(fd, buf, sizeof(buf) - 1, 0);
+	ssize_t n = recv(fd, buf, sizeof(buf), 0);
 
 	// 0 = client closed the connection, -1 = error
 	if (n <= 0) {
 		removeClient(fd);
 		return;
 	}
-	// 1. find this client's object in the map
-	Client& client = _clients[fd];
-	// 2. add the new bytes to its input buffer
-	client.appendData(buf, n);
 
+	std::map<int, Client>::iterator it = _clients.find(fd);
+	if (it == _clients.end())
+		return;
+	Client& client = it->second;
+
+	// buffer the bytes, then handle every complete line we have so far
+	// (one recv can hold half a command, or several)
+	client.appendData(buf, static_cast<size_t>(n));
 	std::string line;
-	while(client.extractLine(line))
-		std::cout << "[fd " << fd << "] line: '" << line << "'" << std::endl;
+	Message msg;
+	while (client.extractLine(line)) {
+		// test: log each line received
+		std::cout << "<< " << fd << ": " << line << std::endl;
+		// empty lines are silently ignored
+		if (!parseMessage(line, msg))
+			continue;
+		// test: show the parsed command; later: handleCommand(client, msg)
+		std::cout << "   command " << msg.command << ", " << msg.params.size() << " params" << std::endl;
+	}
 }
 
 void Server::removeClient(int fd) {
@@ -134,10 +150,13 @@ void Server::run() {
 			throwSysError("poll");
 		}
 
+    //0 is the listening socket - thus pollin is new connections here
 		// POLLIN on the server socket: a client is waiting to be accepted
 		if (pfds[0].revents & POLLIN)
 			acceptClient();
 
+    //but here its on i which is a client fd, so it means that some cient i sent bytes.
+    //thats a new message or a disconnect
 		for (size_t i = 1; i < pfds.size(); ++i) {
 			if (pfds[i].revents & POLLIN) {
 				handleClientData(pfds[i].fd);
