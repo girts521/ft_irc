@@ -55,9 +55,14 @@ void Server::handleClientData(int fd) {
 		removeClient(fd);
 		return;
 	}
-	// the line that finishes the string
-	buf[n] = '\0';
-	std::cout << "got: " << buf;
+	// 1. find this client's object in the map
+	Client& client = _clients[fd];
+	// 2. add the new bytes to its input buffer
+	client.appendData(buf, n);
+
+	std::string line;
+	while(client.extractLine(line))
+		std::cout << "[fd " << fd << "] line: '" << line << "'" << std::endl;
 }
 
 void Server::removeClient(int fd) {
