@@ -6,6 +6,10 @@
 # include "Client.hpp"
 # include "Message.hpp"
 
+// our name in the prefix of every reply, e.g. ":ircserv 001 bob :Welcome..."
+# define SERVER_NAME "ircserv"
+# define SERVER_VERSION "1.0"
+
 class Server {
 	private:
 		int			_port;
@@ -19,6 +23,21 @@ class Server {
 		void acceptClient();
 		void handleClientData(int fd);
 		void removeClient(int fd);
+
+		// shared helpers (Commands.cpp)
+		void	sendTo(const Client& client, const std::string& line);
+		void	sendNumeric(const Client& client, const std::string& code, const std::string& text);
+
+		// command handlers (Commands.cpp)
+		// each returns false if the client was removed, so the caller
+		// must stop using its Client& (it no longer exists)
+		bool	handleCommand(Client& client, const Message& msg);
+		bool	cmdCap(Client& client, const Message& msg);
+		bool	cmdNick(Client& client, const Message& msg);
+		bool	cmdUser(Client& client, const Message& msg);
+		bool	cmdPing(Client& client, const Message& msg);
+		bool	cmdPrivmsg(Client& client, const Message& msg);
+		bool	tryRegister(Client& client);
 
 	public:
 		Server(int port, const std::string &password);

@@ -76,8 +76,9 @@ void Server::handleClientData(int fd) {
 		// empty lines are silently ignored
 		if (!parseMessage(line, msg))
 			continue;
-		// test: show the parsed command; later: handleCommand(client, msg)
-		std::cout << "   command " << msg.command << ", " << msg.params.size() << " params" << std::endl;
+		// client was removed (QUIT, wrong password): stop, `client` is gone
+		if (!handleCommand(client, msg))
+			return;
 	}
 }
 

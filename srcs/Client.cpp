@@ -81,12 +81,14 @@ bool Client::extractLine(std::string& line) {
 	if (pos == std::string::npos)
 		return false;
 
+  //take the line and delete it from buffer
 	line = _inBuf.substr(0, pos);
 	_inBuf.erase(0, pos + 1);
 
 	// accept both "\r\n" and a bare "\n" (nc without -C)
 	if (!line.empty() && line[line.size() - 1] == '\r')
 		line.erase(line.size() - 1);
+  //everything over the limit is simply deleted
 	if (line.size() > MAX_LINE)
 		line.erase(MAX_LINE);
 	return true;
