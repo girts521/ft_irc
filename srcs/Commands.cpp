@@ -7,8 +7,8 @@
 // TODO::
 // QUIT - clean disconnect
 // JOIN and Channel - implement channels, this should be bigger
-// Improve PRIVMSG to send to all channels
 // PART - leave a channel
+// Improve PRIVMSG to send to all channels
 // TOPIC - view or set a topic in the channel
 // KICK, INVITE - operator only commands
 // MODE i t k o - different modes...
