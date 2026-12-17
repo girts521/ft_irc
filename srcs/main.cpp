@@ -1,36 +1,45 @@
-#include "ircserv.hpp"
+#include <cerrno>
+#include <csignal>
 #include <cstdlib>
+#include <exception>
+#include <iostream>
+#include <string>
 
-Server::Server(int port, const std::string &password)
-	: _port(port), _password(password)
-{
-}
+#include "Server.hpp"
 
-Server::~Server()
-{
-}
+int main(int argc, char **argv) {
+    if (argc != 3) {
+        std::cerr << "Usage: " << argv[0] << " <port> <password>" << '\n';
+        return 1;
+    }
 
-void	Server::run(void)
-{
-	std::cout << "ircserv skeleton initialized on port " << _port << std::endl;
-}
+    char *end;
+    errno = 0;
+    long port = std::strtol(argv[1], &end, 10);
+    
+    // ERANGE stands for "Error: Result out of RANGE"
+    if (end == argv[1] || *end != '\0' || errno == ERANGE || port < 1 || port > 65535) {
+        std::cerr << "Error: Invalid port '" << argv[1] << "'" << '\n';
+        return 1;
+    }
 
-int	main(int argc, char **argv)
-{
-	if (argc != 3)
-	{
-		std::cerr << "Usage: ./ircserv <port> <password>" << std::endl;
-		return (1);
-	}
+    std::string password = argv[2];
+    if (password.empty()) {
+        std::cerr << "Error: password must not be empty" << '\n';
+        return 1;
+    }
 
-	int port = std::atoi(argv[1]);
-	if (port <= 0 || port > 65535)
-	{
-		std::cerr << "Error: invalid port" << std::endl;
-		return (1);
-	}
+    // ignore SIGPIPE: send() to a disconnected client returns -1 instead of killing the server
+    // e.g. Alice crashes, Bob writes to #general, server forwards it to Alice's dead fd
+    std::signal(SIGPIPE, SIG_IGN);
 
-	Server server(port, argv[2]);
-	server.run();
-	return (0);
+    try {
+        // Creates the server object.
+        Server server(static_cast<int>(port), password);
+        server.init();
+        server.run();
+    } catch (const std::exception &e) {
+        std::cerr << "Error: " << e.what() << '\n';
+        return 1;
+    }
 }

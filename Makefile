@@ -7,7 +7,11 @@ SRCDIR		:= srcs
 OBJDIR		:= obj
 INCDIR		:= includes
 
-SRCS		:= $(SRCDIR)/main.cpp
+SRCS		:= $(SRCDIR)/main.cpp \
+			   $(SRCDIR)/Server.cpp \
+			   $(SRCDIR)/Client.cpp \
+			   $(SRCDIR)/Message.cpp \
+			   $(SRCDIR)/Commands.cpp
 OBJS		:= $(SRCS:$(SRCDIR)/%.cpp=$(OBJDIR)/%.o)
 DEPS		:= $(OBJS:.o=.d)
 
