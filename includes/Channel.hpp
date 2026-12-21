@@ -37,8 +37,8 @@ class Channel {
 		void					removeMember(int fd);
 		bool					hasMember(int fd) const;
 		bool					hasNoMembers() const;
-		size_t					size() const;
-		const std::set<int>&	getMemberCount() const;
+		size_t					getMemberCount() const;
+		const std::set<int>&	getMembers() const;
 
 		void					addOperator(int fd);
 		void					removeOperator(int fd);
