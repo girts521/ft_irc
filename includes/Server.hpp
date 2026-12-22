@@ -27,12 +27,15 @@ class Server {
 		// shared helpers (Commands.cpp)
 		void	sendTo(const Client& client, const std::string& line);
 		void	sendNumeric(const Client& client, const std::string& code, const std::string& text);
+		Client*	findClientByNick(const std::string& nick);
+		bool	disconnect(Client& client, const std::string& reason);
 
 		// command handlers (Commands.cpp)
 		// each returns false if the client was removed, so the caller
 		// must stop using its Client& (it no longer exists)
 		bool	handleCommand(Client& client, const Message& msg);
 		bool	cmdCap(Client& client, const Message& msg);
+		bool	cmdPass(Client& client, const Message& msg);
 		bool	cmdNick(Client& client, const Message& msg);
 		bool	cmdUser(Client& client, const Message& msg);
 		bool	cmdPing(Client& client, const Message& msg);
