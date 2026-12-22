@@ -33,6 +33,7 @@ class Server {
 		// must stop using its Client& (it no longer exists)
 		bool	handleCommand(Client& client, const Message& msg);
 		bool	cmdCap(Client& client, const Message& msg);
+		bool	cmdPass(Client& client, const Message& msg);
 		bool	cmdNick(Client& client, const Message& msg);
 		bool	cmdUser(Client& client, const Message& msg);
 		bool	cmdPing(Client& client, const Message& msg);

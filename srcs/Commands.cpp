@@ -12,7 +12,6 @@
 // TOPIC - view or set a topic in the channel
 // KICK, INVITE - operator only commands
 // MODE i t k o - different modes...
-// PASS - the password check
 // A proper user lookup function that is more robust and separate
 //
 
@@ -31,12 +30,13 @@ bool Server::handleCommand(Client& client, const Message& msg) {
 	const std::string& cmd = msg.command;
 
 	if (cmd == "CAP")	return cmdCap(client, msg);
+	if (cmd == "PASS")	return cmdPass(client, msg);
 	if (cmd == "NICK")	return cmdNick(client, msg);
 	if (cmd == "USER")	return cmdUser(client, msg);
 	if (cmd == "PING")	return cmdPing(client, msg);
 	if (cmd == "PRIVMSG")	return cmdPrivmsg(client, msg);
-	// ignored for now: PASS (no password check yet), PONG (answer to our PING)
-	if (cmd == "PASS" || cmd == "PONG")	return true;
+	// ignored for now: PONG (answer to our PING)
+	if (cmd == "PONG")	return true;
 
 	sendNumeric(client, "421", cmd + " :Unknown command");
 	return true;
@@ -48,6 +48,27 @@ bool Server::cmdCap(Client& client, const Message& msg) {
 	if (!msg.params.empty() && msg.params[0] == "LS")
 		sendTo(client, std::string(":") + SERVER_NAME + " CAP * LS :");
 	return true;
+}
+
+// PASS must come before NICK/USER (RFC 2812 3.1.1).
+// A wrong password disconnects right away.
+bool Server::cmdPass(Client& client, const Message& msg) {
+	if (client.isRegistered()) {
+		sendNumeric(client, "462", ":You may not reregister");
+		return true;
+	}
+	if (msg.params.empty()) {
+		sendNumeric(client, "461", "PASS :Not enough parameters");
+		return true;
+	}
+	if (msg.params[0] == _password) {
+		client.setPassOk(true);
+		return true;
+	}
+	sendNumeric(client, "464", ":Password incorrect");
+	sendTo(client, "ERROR :Closing Link: " + client.getHostname() + " (Password incorrect)");
+	removeClient(client.getFd());
+	return false;
 }
 
 bool Server::cmdNick(Client& client, const Message& msg) {
@@ -68,6 +89,13 @@ bool Server::cmdUser(Client& client, const Message& msg) {
 bool Server::tryRegister(Client& client) {
 	if (client.isRegistered() || client.getNick().empty() || client.getUsername().empty())
 		return true;
+	// NICK + USER without a correct PASS: reject, otherwise PASS could be skipped
+	if (!client.isPassOk()) {
+		sendNumeric(client, "464", ":Password incorrect");
+		sendTo(client, "ERROR :Closing Link: " + client.getHostname() + " (Password incorrect)");
+		removeClient(client.getFd());
+		return false;
+	}
 
 	client.setRegistered(true);
 	// 001 is what makes irssi count itself as connected
