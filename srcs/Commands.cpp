@@ -2,6 +2,7 @@
 
 #include <sys/socket.h>
 
+#include <cctype>
 #include <iostream>
 
 // TODO::
@@ -12,7 +13,6 @@
 // TOPIC - view or set a topic in the channel
 // KICK, INVITE - operator only commands
 // MODE i t k o - different modes...
-// A proper user lookup function that is more robust and separate
 //
 
 void Server::sendTo(const Client& client, const std::string& line) {
@@ -24,6 +24,24 @@ void Server::sendTo(const Client& client, const std::string& line) {
 void Server::sendNumeric(const Client& client, const std::string& code, const std::string& text) {
 	std::string target = client.getNick().empty() ? "*" : client.getNick();
 	sendTo(client, std::string(":") + SERVER_NAME + " " + code + " " + target + " " + text);
+}
+
+// IRC nicks are case-insensitive (RFC 2812 2.2): "Girts" == "girts"
+static std::string lowerNick(const std::string& nick) {
+	std::string out = nick;
+	for (size_t i = 0; i < out.size(); ++i)
+		out[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(out[i])));
+	return out;
+}
+
+// Any client holding this nick, registered or not, or NULL.
+Client* Server::findClientByNick(const std::string& nick) {
+	std::string wanted = lowerNick(nick);
+	for (std::map<int, Client>::iterator it = _clients.begin(); it != _clients.end(); ++it) {
+		if (!it->second.getNick().empty() && lowerNick(it->second.getNick()) == wanted)
+			return &it->second;
+	}
+	return NULL;
 }
 
 bool Server::handleCommand(Client& client, const Message& msg) {
@@ -74,6 +92,11 @@ bool Server::cmdPass(Client& client, const Message& msg) {
 bool Server::cmdNick(Client& client, const Message& msg) {
 	if (msg.params.empty() || client.isRegistered())
 		return true;
+	Client* owner = findClientByNick(msg.params[0]);
+	if (owner && owner != &client) {
+		sendNumeric(client, "433", msg.params[0] + " :Nickname is already in use");
+		return true;
+	}
 	client.setNick(msg.params[0]);
 	return tryRegister(client);
 }
@@ -89,7 +112,6 @@ bool Server::cmdUser(Client& client, const Message& msg) {
 bool Server::tryRegister(Client& client) {
 	if (client.isRegistered() || client.getNick().empty() || client.getUsername().empty())
 		return true;
-	// NICK + USER without a correct PASS: reject, otherwise PASS could be skipped
 	if (!client.isPassOk()) {
 		sendNumeric(client, "464", ":Password incorrect");
 		sendTo(client, "ERROR :Closing Link: " + client.getHostname() + " (Password incorrect)");
@@ -119,10 +141,12 @@ bool Server::cmdPrivmsg(Client& client, const Message& msg) {
   //if the client is not registered or we dont have params[1]
 	if (!client.isRegistered() || msg.params.size() < 2)
 		return true;
-  //finds the client  TODO:should be a proper separate func
-	for (std::map<int, Client>::iterator it = _clients.begin(); it != _clients.end(); ++it) {
-		if (it->second.getNick() == msg.params[0])
-			sendTo(it->second, ":" + client.getPrefix() + " PRIVMSG " + msg.params[0] + " :" + msg.params[1]);
+	// half-registered clients can't receive messages yet
+	Client* target = findClientByNick(msg.params[0]);
+	if (!target || !target->isRegistered()) {
+		sendNumeric(client, "401", msg.params[0] + " :No such nick/channel");
+		return true;
 	}
+	sendTo(*target, ":" + client.getPrefix() + " PRIVMSG " + msg.params[0] + " :" + msg.params[1]);
 	return true;
 }
