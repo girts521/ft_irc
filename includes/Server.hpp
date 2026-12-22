@@ -28,6 +28,7 @@ class Server {
 		void	sendTo(const Client& client, const std::string& line);
 		void	sendNumeric(const Client& client, const std::string& code, const std::string& text);
 		Client*	findClientByNick(const std::string& nick);
+		bool	disconnect(Client& client, const std::string& reason);
 
 		// command handlers (Commands.cpp)
 		// each returns false if the client was removed, so the caller

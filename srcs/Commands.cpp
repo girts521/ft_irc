@@ -26,6 +26,14 @@ void Server::sendNumeric(const Client& client, const std::string& code, const st
 	sendTo(client, std::string(":") + SERVER_NAME + " " + code + " " + target + " " + text);
 }
 
+// Send ERROR and close the connection. Returns false so handlers can
+// `return disconnect(...)`: the client is gone afterwards.
+bool Server::disconnect(Client& client, const std::string& reason) {
+	sendTo(client, "ERROR :Closing Link: " + client.getHostname() + " (" + reason + ")");
+	removeClient(client.getFd());
+	return false;
+}
+
 // IRC nicks are case-insensitive (RFC 2812 2.2): "Girts" == "girts"
 static std::string lowerNick(const std::string& nick) {
 	std::string out = nick;
@@ -46,6 +54,13 @@ Client* Server::findClientByNick(const std::string& nick) {
 
 bool Server::handleCommand(Client& client, const Message& msg) {
 	const std::string& cmd = msg.command;
+
+	// only the registration commands work before 001 (add QUIT here once it exists)
+	if (!client.isRegistered() && cmd != "CAP" && cmd != "PASS" && cmd != "NICK"
+		&& cmd != "USER" && cmd != "PING" && cmd != "PONG") {
+		sendNumeric(client, "451", ":You have not registered");
+		return true;
+	}
 
 	if (cmd == "CAP")	return cmdCap(client, msg);
 	if (cmd == "PASS")	return cmdPass(client, msg);
@@ -84,13 +99,16 @@ bool Server::cmdPass(Client& client, const Message& msg) {
 		return true;
 	}
 	sendNumeric(client, "464", ":Password incorrect");
-	sendTo(client, "ERROR :Closing Link: " + client.getHostname() + " (Password incorrect)");
-	removeClient(client.getFd());
-	return false;
+	return disconnect(client, "Password incorrect");
 }
 
 bool Server::cmdNick(Client& client, const Message& msg) {
-	if (msg.params.empty() || client.isRegistered())
+	if (msg.params.empty()) {
+		sendNumeric(client, "431", ":No nickname given");
+		return true;
+	}
+	// nick changes after registering are not supported yet
+	if (client.isRegistered())
 		return true;
 	Client* owner = findClientByNick(msg.params[0]);
 	if (owner && owner != &client) {
@@ -102,8 +120,14 @@ bool Server::cmdNick(Client& client, const Message& msg) {
 }
 
 bool Server::cmdUser(Client& client, const Message& msg) {
-	if (msg.params.size() < 4 || client.isRegistered())
+	if (client.isRegistered()) {
+		sendNumeric(client, "462", ":You may not reregister");
 		return true;
+	}
+	if (msg.params.size() < 4) {
+		sendNumeric(client, "461", "USER :Not enough parameters");
+		return true;
+	}
 	client.setUsername(msg.params[0]);
 	client.setRealname(msg.params[3]);
 	return tryRegister(client);
@@ -114,9 +138,7 @@ bool Server::tryRegister(Client& client) {
 		return true;
 	if (!client.isPassOk()) {
 		sendNumeric(client, "464", ":Password incorrect");
-		sendTo(client, "ERROR :Closing Link: " + client.getHostname() + " (Password incorrect)");
-		removeClient(client.getFd());
-		return false;
+		return disconnect(client, "Password incorrect");
 	}
 
 	client.setRegistered(true);
@@ -131,16 +153,24 @@ bool Server::tryRegister(Client& client) {
 }
 
 bool Server::cmdPing(Client& client, const Message& msg) {
-	if (msg.params.empty())
+	if (msg.params.empty()) {
+		sendNumeric(client, "409", ":No origin specified");
 		return true;
+	}
 	sendTo(client, std::string(":") + SERVER_NAME + " PONG " + SERVER_NAME + " :" + msg.params[0]);
 	return true;
 }
 
 bool Server::cmdPrivmsg(Client& client, const Message& msg) {
-  //if the client is not registered or we dont have params[1]
-	if (!client.isRegistered() || msg.params.size() < 2)
+	// unregistered clients already got 451 in handleCommand
+	if (msg.params.empty()) {
+		sendNumeric(client, "411", ":No recipient given (PRIVMSG)");
 		return true;
+	}
+	if (msg.params.size() < 2 || msg.params[1].empty()) {
+		sendNumeric(client, "412", ":No text to send");
+		return true;
+	}
 	// half-registered clients can't receive messages yet
 	Client* target = findClientByNick(msg.params[0]);
 	if (!target || !target->isRegistered()) {
