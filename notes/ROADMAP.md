@@ -2,6 +2,8 @@
 
 What the code does today, and the known bugs, are in [implementation-status.md](implementation-status.md).
 
+Last update: 22 Dec, after the first version of `JOIN`.
+
 **Legend:** ✅ done · 🟡 partly done · ⬜ not started
 
 | #     | Step                                                                               | Status                                                              |
@@ -10,10 +12,10 @@ What the code does today, and the known bugs, are in [implementation-status.md](
 | 2     | `Server` class with `init()`                                                       | ✅                                                                   |
 | 3     | Move the loop into `Server::run()`                                                 | ✅                                                                   |
 | 4     | Split the loop into `acceptClient()` / `handleClientData(fd)` / `removeClient(fd)` | ✅                                                                   |
-| 5     | `Client` class + `std::map<int, Client>`                                           | ✅ only `_outBuf` missing (step 6)                                   |
-| **6** | **Input buffering (lines on `\r\n`) + output buffer / `POLLOUT`**                  | **← next** 🟡 input side done, output side not started              |
-| 7     | Registration: `PASS` → `NICK` → `USER` → `001` (irssi becomes "connected")         | 🟡 parser (`Message`, `parseMessage()`) ready, handlers not started |
-| 8     | Messaging: `JOIN`, `PRIVMSG`, `PART`, `QUIT` + `Channel` class                     | ⬜                                                                   |
+| 5     | `Client` class + `std::map<int, Client>`                                           | ✅ only `_outBuf` / `_closing` missing (step 6)                      |
+| **6** | **Input buffering (lines on `\r\n`) + output buffer / `POLLOUT`**                  | 🟡 input side done, output side not started                         |
+| **7** | **Registration: `PASS` → `NICK` → `USER` → `001` (irssi becomes "connected")**     | 🟡 `Commands.cpp`: CAP/NICK/USER/PING + welcome work; PASS, errors, QUIT missing |
+| **8** | **Messaging: `JOIN`, `PRIVMSG`, `PART`, `QUIT` + `Channel` class**                 | **← now** 🟡 `Channel` class, `_channels` map and a first `JOIN` work; members can't see each other or chat yet |
 | 9     | Operator commands: `KICK`, `INVITE`, `TOPIC`, `MODE` (`i t k o l`)                 | ⬜                                                                   |
 | 10    | Testing, Makefile, README                                                          | ⬜                                                                   |
 
@@ -46,7 +48,7 @@ Each person builds whole features end to end, and the work alternates so both of
 | 2 🟡 | Input side (#5–6) ✅ | Output side (#6): `_outBuf`, `queue()`, `POLLOUT`, `handleClientWrite()` ⬜ | `nc` partial-input test gives one line ✅; a test greeting is sent via `POLLOUT` ⬜ |
 | 3 🟡 | Message parser ✅ | Registration (#7) + numeric reply helper | Tested by hand with `nc` |
 | 4 | **Together:** connect parser + registration | | **irssi connects and shows the welcome** |
-| 5 | `Channel` class + `JOIN` (#8) | `PRIVMSG` to users, then to channels (#8) | Two irssi users chat in `#42` |
+| 5 🟡 | `Channel` class ✅ + `JOIN` 🟡 (#8) | `PRIVMSG` to users, then to channels (#8) | Two irssi users chat in `#42` |
 | 6 | `PART`, `QUIT`, cleanup on disconnect (#8) | `PING`/`PONG`, `NICK` change while connected | Users leave/rejoin, server never crashes |
 | 7 | `KICK`, `INVITE` (#9) | `TOPIC` (#9) | Operator commands work, `482` for non-operators |
 | 8 | `MODE` `i` `t` `k` (#9) | `MODE` `o` `l` (#9) | All five flags work and show in `MODE #42` |
@@ -61,7 +63,7 @@ Each person builds whole features end to end, and the work alternates so both of
 
 ---
 
-## Step 6: output side (next)
+## Step 6: output side
 
 **`Client.hpp` / `Client.cpp`**
 - Add `std::string _outBuf;`, copy it in the copy constructor and `operator=`.
@@ -93,34 +95,80 @@ c.consumeOut(static_cast<size_t>(m));   // no loop, no errno
 
 **Quick test:** temporarily `client.queue("Hello from ircserv");` in `acceptClient()`. `nc -C localhost 6667` must show it. Then remove it; step 7 sends `001` instead.
 
-**After that:** replace the logging in `handleClientData()` with `handleCommand(client, msg)`.
+**After that:** replace the body of `Server::sendTo()` (`Commands.cpp`) with `client.queue(line)`. It is the only place that calls `send()`. (`handleCommand()` is already wired into `handleClientData()`.)
 
 **Later, once QUIT/KICK touch other clients:** don't erase clients in the middle of the loop. Mark them `closing` and remove them after the loop.
 
-## Step 7: registration and messaging (person A)
+## Step 7: registration
+
+Code: `srcs/Commands.cpp` (`Server::` member functions). Replies go through `sendTo()` / `sendNumeric()`; `sendTo()` still calls `send()` directly until step 6 is merged.
 
 | Status | Command | Must handle |
 |---|---|---|
-| ⬜ | `CAP LS` (sent by irssi) | ignore or answer, must not crash |
-| ⬜ | `PASS` | wrong → `464` + `ERROR :Closing Link: <host> (Password incorrect)` + disconnect; after registering → `462` |
-| ⬜ | `NICK` | missing `431`, invalid `432` (max 30 chars), taken `433`; broadcast nick change |
-| ⬜ | `USER` | missing params `461`; again → `462` |
-| ⬜ | Welcome `001` (+ `002`–`005`) | only after PASS + NICK + USER; `005` = ISUPPORT (`NICKLEN=30 CHANTYPES=# PREFIX=(o)@ CHANMODES=,k,l,it`) |
-| ⬜ | Commands before registration | `451` |
-| ⬜ | `PRIVMSG nick` | `401`, `411`, `412` |
-| ⬜ | `PRIVMSG #chan` | to all members except sender; `403`, `404` |
-| ⬜ | `PING` → `PONG` | |
-| ⬜ | `QUIT` | broadcast to shared channels, remove everywhere |
-| ⬜ | Unknown command | `421` |
+| ✅ | `CAP LS` (sent by irssi) | answers `CAP * LS :` (no capabilities), `CAP END` ignored |
+| ⬜ | `PASS` | wrong → `464` + `ERROR :Closing Link: <host> (Password incorrect)` + disconnect; no param → `461`; after registering → `462`. Today PASS is accepted and ignored |
+| 🟡 | `NICK` | sets the nick before registering. Missing: `431`, `432` (max 30 chars, valid chars), `433` (taken, case-insensitive); nick change after registering |
+| 🟡 | `USER` | sets username + realname. Missing: `461` (< 4 params), `462` (again) |
+| 🟡 | Welcome `001`–`004` (+ `422` no MOTD) | sent after NICK + USER. Missing: password check before it (`464` + close if no/wrong PASS); optional `005` ISUPPORT (`NICKLEN=30 CHANTYPES=# PREFIX=(o)@ CHANMODES=,k,l,it`) |
+| ⬜ | Commands before registration | `451` (today unregistered clients get `421`) |
+| 🟡 | `PING` → `PONG` | works; missing `409` without param |
+| ⬜ | `QUIT` | `ERROR` + close (today it answers `421`). Broadcast to channels is step 8 |
+| ✅ | Unknown command | `421` |
+| ⬜ | `findClientByNick()` | `Server` helper, returns `Client*` or `NULL`, case-insensitive; used by `NICK` (`433`) and step 8 |
 
-## Steps 8–9: channels and operators (person B)
+`PRIVMSG <nick>` already works as a test helper (exact-match nick loop). Its errors `401`/`411`/`412` and `PRIVMSG #chan` (`403`/`404`) belong to step 8.
 
-`Channel` class: `name`, `topic`, `members`, `operators`, `invited`, modes `i`/`t`/`k`/`l`. Stored in `Server` as `std::map<std::string, Channel> _channels`.
+## Steps 8–9: channels and operators
+
+### `Channel` class (`Channel.hpp` / `Channel.cpp`)
+
+It only holds data. Sending stays in `Server`.
+
+| Status | Part | Needed for |
+|---|---|---|
+| ✅ | name, topic, `getName()` / `getTopic()` / `setTopic()` | step 8 |
+| ✅ | members (`std::set<int>` of fds): add, remove, `hasMember()`, `hasNoMembers()`, `getMemberCount()`, `getMembers()` | step 8 |
+| ✅ | operators: `addOperator()` (members only), `removeOperator()`, `isOperator()` | steps 8 and 9 |
+| 🟡 | `_invited`, `_invitedOnly` (`+i`), `_topicRestricted` (`+t`): fields exist, no getters/setters yet | step 9 |
+| ⬜ | `_key` (`+k`) and `_limit` (`+l`): not in the class yet | step 9 |
+| ⬜ | Remove an fd from `_invited` when that client disconnects. The fd number can be reused, so a new client could get the old invite | step 9 |
+
+### Step 8 build order
+
+| Status | # | Build | Done when |
+|---|---|---|---|
+| ✅ | 1a | `Channel` class, added to the `Makefile` | builds with the project flags |
+| ✅ | 1b | `std::map<std::string, Channel> _channels` in `Server` | builds with the project flags |
+| ⬜ | 1c | **Next:** helpers `toLower`, `isValidChannelName`, `findChannel`, `findClientByNick`, `broadcast` | builds with the project flags |
+| 🟡 | 2 | `JOIN` for one channel. Done: create, first user = operator, `JOIN` line back to the client. Missing: see [What `JOIN` still needs](#what-join-still-needs) | `/join #42` opens a window in irssi with `@you` in the list, and the other members see the join |
+| ⬜ | 3 | `MODE #chan` → `324`, `MODE #chan b` → `368`, `WHO` → `315` | no `Unknown command` after a join |
+| ⬜ | 4 | `PRIVMSG #chan` + errors | two irssi users chat in `#42` |
+| ⬜ | 5 | `PART`, delete empty channel | after everyone leaves, the next one to join is operator |
+| ⬜ | 6 | `QUIT` + remove the client from all channels when the connection drops | Ctrl+C in one `nc`: others see `QUIT`, no crash |
+| ⬜ | 7 | `NAMES`, `TOPIC` (read and set) | someone who joins later sees the topic |
+| ⬜ | 8 | `NICK` change sent to shared channels | the other client sees the new nick |
+| ⬜ | 9 | Lists (`JOIN #a,#b`), `NOTICE` | `nc` test |
+
+Do the disconnect part of 6 early: `JOIN` already stores fds, so a client that drops leaves its fd in the channel (known problem 8 in [implementation-status.md](implementation-status.md)).
+
+### What `JOIN` still needs
+
+1. Send the `JOIN` line to **all** members, not only to the client that joins (`broadcast()`).
+2. After it, send `332` (only if there is a topic), `353` (member list, `@` before operators) and `366` (end of list).
+3. If the client is already in the channel, do nothing. Today it gets the `JOIN` line again.
+4. Check the name: `JOIN 42` works today, it must give `476`.
+5. Use the lowercase name as the map key. Today `#a` and `#A` are two channels. In the `JOIN` line, send `getName()` (the name as first typed).
+6. Errors: `451` if not registered, `461` if there is no channel name. Today both are ignored.
+7. Later (build step 9): split `JOIN #a,#b`. Today it makes one channel called `#a,#b`.
+
+### Commands
 
 | Status | Command | Must handle |
 |---|---|---|
-| ⬜ | `JOIN` | create channel, first user = operator; `+i` `473`, `+k` `475`, `+l` `471`; send `JOIN`, `332`, `353`, `366` |
+| 🟡 | `PRIVMSG nick` / `#chan` | to a nick works, the rest is missing: `401`, `411`, `412`; to all channel members except sender; `403`, `404` |
+| 🟡 | `JOIN` | creates the channel and answers the client; the rest is in the list above: `451`, `461`, `476` (bad name); create channel, first user = operator; send `JOIN`, `332`, `353`, `366`. Step 9: `+i` `473`, `+k` `475`, `+l` `471` |
 | ⬜ | `PART` | `403`, `442`; broadcast; delete empty channel |
+| ⬜ | `QUIT` / `NICK` broadcast | send to every user sharing a channel; remove from all channels |
 | ⬜ | `KICK` | `482`, `441`, `442`; broadcast incl. kicked user |
 | ⬜ | `INVITE` | `401`, `442`, `443`, `482` if `+i`; `341`; remember invite |
 | ⬜ | `TOPIC` | view `331`/`332`; change → `482` if `+t` and not op |
