@@ -35,6 +35,7 @@ bool Server::handleCommand(Client& client, const Message& msg) {
 	if (cmd == "USER")	return cmdUser(client, msg);
 	if (cmd == "PING")	return cmdPing(client, msg);
 	if (cmd == "PRIVMSG")	return cmdPrivmsg(client, msg);
+	if (cmd == "JOIN")	return cmdJoin(client, msg);
 	// ignored for now: PASS (no password check yet), PONG (answer to our PING)
 	if (cmd == "PASS" || cmd == "PONG")	return true;
 
@@ -96,5 +97,29 @@ bool Server::cmdPrivmsg(Client& client, const Message& msg) {
 		if (it->second.getNick() == msg.params[0])
 			sendTo(it->second, ":" + client.getPrefix() + " PRIVMSG " + msg.params[0] + " :" + msg.params[1]);
 	}
+	return true;
+}
+
+// JOIN #42: the client enters a channel.
+// If the channel does not exist yet, it is created and the client
+// becomes its operator (the first one in is in charge).
+bool Server::cmdJoin(Client& client, const Message& msg) {
+	// not registered yet, or no channel name given: ignore
+	// return true = the client still exists
+	if(!client.isRegistered() || msg.params.empty())
+		return true;
+
+	const std::string& name = msg.params[0];
+	if(_channels.find(name) == _channels.end()) {
+		_channels[name] = Channel(name);
+		_channels[name].addMember(client.getFd());
+		_channels[name].addOperator(client.getFd());
+	} else {
+		// channel already exists: just add the client as a normal member
+		_channels[name].addMember(client.getFd());
+	}
+	// send the JOIN line back to the client
+	// irssi only opens the channel window when it gets this line
+	sendTo(client, ":" + client.getPrefix() + " JOIN " + name);
 	return true;
 }
