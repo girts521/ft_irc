@@ -27,6 +27,18 @@ void Server::sendNumeric(const Client& client, const std::string& code, const st
 	sendTo(client, std::string(":") + SERVER_NAME + " " + code + " " + target + " " + text);
 }
 
+void Server::sendToChannel(const Channel& channel, const std::string& line, int exceptFd) {
+	const std::set<int>&members = channel.getMembers();
+
+	for (std::set<int>::const_iterator it = members.begin(); it != members.end(); it++) {
+		if (*it == exceptFd)
+			continue;
+		std::map<int, Client>::iterator found = _clients.find(*it);
+		if (found != _clients.end())
+			sendTo(found->second, line);
+	}
+}
+
 bool Server::handleCommand(Client& client, const Message& msg) {
 	const std::string& cmd = msg.command;
 
@@ -36,6 +48,7 @@ bool Server::handleCommand(Client& client, const Message& msg) {
 	if (cmd == "PING")	return cmdPing(client, msg);
 	if (cmd == "PRIVMSG")	return cmdPrivmsg(client, msg);
 	if (cmd == "JOIN")	return cmdJoin(client, msg);
+	if (cmd == "PART")	return cmdPart(client, msg);
 	// ignored for now: PASS (no password check yet), PONG (answer to our PING)
 	if (cmd == "PASS" || cmd == "PONG")	return true;
 
@@ -120,6 +133,41 @@ bool Server::cmdJoin(Client& client, const Message& msg) {
 	}
 	// send the JOIN line back to the client
 	// irssi only opens the channel window when it gets this line
-	sendTo(client, ":" + client.getPrefix() + " JOIN " + name);
+	std::string line = ":" + client.getPrefix() + " JOIN " + name;
+	sendToChannel(_channels[name], line);
+	return true;
+}
+
+// registered? param given?
+// find the channel, 403 if missing
+// is the client a member? 442 if not
+// tell everyone in the channel
+// remove the client
+// channel empty? delete it
+bool Server::cmdPart(Client& client, const Message& msg) {
+	if (!client.isRegistered())
+		return true;
+	if (msg.params.empty()) {
+		sendNumeric(client, "461", "PART :Not enough parameters");
+		return true;
+	}
+	const std::string& name = msg.params[0];
+	std::map<std::string, Channel>::iterator it = _channels.find(name);
+	if (it == _channels.end()) {
+		sendNumeric(client, "403", name + " :No such channel");
+		return true;
+	}
+	if (!it->second.hasMember(client.getFd())) {
+		sendNumeric(client, "442", name + " :You're not on that channel");
+		return true;
+	}
+	std::string line = ":" + client.getPrefix() + " PART " + name;
+	if (msg.params.size() > 1)
+		line += " :" + msg.params[1];
+	sendToChannel(it->second, line);
+
+	it->second.removeMember(client.getFd());
+	if (it->second.hasNoMembers())
+		_channels.erase(it);
 	return true;
 }

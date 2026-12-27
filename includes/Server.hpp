@@ -29,6 +29,7 @@ class Server {
 		// shared helpers (Commands.cpp)
 		void	sendTo(const Client& client, const std::string& line);
 		void	sendNumeric(const Client& client, const std::string& code, const std::string& text);
+		void	sendToChannel(const Channel& channel, const std::string& line, int exceptFd = -1);
 
 		// command handlers (Commands.cpp)
 		// each returns false if the client was removed, so the caller
@@ -40,6 +41,7 @@ class Server {
 		bool	cmdPing(Client& client, const Message& msg);
 		bool	cmdPrivmsg(Client& client, const Message& msg);
 		bool	cmdJoin(Client& client, const Message& msg);
+		bool	cmdPart(Client& client, const Message& msg);
 		bool	tryRegister(Client& client);
 
 	public:
