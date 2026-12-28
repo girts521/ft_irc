@@ -1,8 +1,10 @@
 # ft_irc roadmap
 
-What the code does today, and the known bugs, are in [implementation-status.md](implementation-status.md).
+What the code does today, and the known bugs, are in [how-it-works-now.md](how-it-works-now.md). To see what works and what is missing, run `python3 tests/test_all.py`. All commands and reply codes are explained in [commands-and-codes.md](commands-and-codes.md).
 
-Last update: 22 Dec, after the first version of `JOIN`.
+Last update: 28 Dec, after `TOPIC`.
+
+**On `main`, not merged into `hadrian-24/channel-class` yet:** `PASS` + password check, `findClientByNick()`, `disconnect()`, `433`, `451`, and the error replies of `NICK`, `USER`, `PING` and `PRIVMSG nick`. This file describes the channel branch without them.
 
 **Legend:** ✅ done · 🟡 partly done · ⬜ not started
 
@@ -15,8 +17,8 @@ Last update: 22 Dec, after the first version of `JOIN`.
 | 5     | `Client` class + `std::map<int, Client>`                                           | ✅ only `_outBuf` / `_closing` missing (step 6)                      |
 | **6** | **Input buffering (lines on `\r\n`) + output buffer / `POLLOUT`**                  | 🟡 input side done, output side not started                         |
 | **7** | **Registration: `PASS` → `NICK` → `USER` → `001` (irssi becomes "connected")**     | 🟡 `Commands.cpp`: CAP/NICK/USER/PING + welcome work; PASS, errors, QUIT missing |
-| **8** | **Messaging: `JOIN`, `PRIVMSG`, `PART`, `QUIT` + `Channel` class**                 | **← now** 🟡 `Channel` class, `_channels` map and a first `JOIN` work; members can't see each other or chat yet |
-| 9     | Operator commands: `KICK`, `INVITE`, `TOPIC`, `MODE` (`i t k o l`)                 | ⬜                                                                   |
+| **8** | **Messaging: `JOIN`, `PRIVMSG`, `PART`, `QUIT` + `Channel` class**                 | **← now** 🟡 `Channel` class, `PART`, `TOPIC` and `sendToChannel()` work, members see who joins and leaves; no member list and no channel chat yet |
+| 9     | Operator commands: `KICK`, `INVITE`, `TOPIC`, `MODE` (`i t k o l`)                 | 🟡 `TOPIC` done, the rest not started                                |
 | 10    | Testing, Makefile, README                                                          | ⬜                                                                   |
 
 Steps 1–5 restructure the code without changing behaviour. Steps 6–9 add features. Step 7 is the first one visible in irssi.
@@ -49,8 +51,8 @@ Each person builds whole features end to end, and the work alternates so both of
 | 3 🟡 | Message parser ✅ | Registration (#7) + numeric reply helper | Tested by hand with `nc` |
 | 4 | **Together:** connect parser + registration | | **irssi connects and shows the welcome** |
 | 5 🟡 | `Channel` class ✅ + `JOIN` 🟡 (#8) | `PRIVMSG` to users, then to channels (#8) | Two irssi users chat in `#42` |
-| 6 | `PART`, `QUIT`, cleanup on disconnect (#8) | `PING`/`PONG`, `NICK` change while connected | Users leave/rejoin, server never crashes |
-| 7 | `KICK`, `INVITE` (#9) | `TOPIC` (#9) | Operator commands work, `482` for non-operators |
+| 6 🟡 | `PART` ✅, `QUIT`, cleanup on disconnect (#8) | `PING`/`PONG`, `NICK` change while connected | Users leave/rejoin, server never crashes |
+| 7 🟡 | `KICK`, `INVITE` (#9) | `TOPIC` ✅ (#9) | Operator commands work, `482` for non-operators |
 | 8 | `MODE` `i` `t` `k` (#9) | `MODE` `o` `l` (#9) | All five flags work and show in `MODE #42` |
 | 9 | Test B's features | Test A's features | Each person tried to break the other's code |
 | 10 | **Together:** evaluation checklist below, Makefile, README | | Ready for evaluation |
@@ -129,7 +131,7 @@ It only holds data. Sending stays in `Server`.
 | ✅ | name, topic, `getName()` / `getTopic()` / `setTopic()` | step 8 |
 | ✅ | members (`std::set<int>` of fds): add, remove, `hasMember()`, `hasNoMembers()`, `getMemberCount()`, `getMembers()` | step 8 |
 | ✅ | operators: `addOperator()` (members only), `removeOperator()`, `isOperator()` | steps 8 and 9 |
-| 🟡 | `_invited`, `_invitedOnly` (`+i`), `_topicRestricted` (`+t`): fields exist, no getters/setters yet | step 9 |
+| 🟡 | `_invited`, `_invitedOnly` (`+i`), `_topicRestricted` (`+t`): fields exist; only `isTopicRestricted()` is there, the other getters/setters are missing | step 9 |
 | ⬜ | `_key` (`+k`) and `_limit` (`+l`): not in the class yet | step 9 |
 | ⬜ | Remove an fd from `_invited` when that client disconnects. The fd number can be reused, so a new client could get the old invite | step 9 |
 
@@ -139,23 +141,23 @@ It only holds data. Sending stays in `Server`.
 |---|---|---|---|
 | ✅ | 1a | `Channel` class, added to the `Makefile` | builds with the project flags |
 | ✅ | 1b | `std::map<std::string, Channel> _channels` in `Server` | builds with the project flags |
-| ⬜ | 1c | **Next:** helpers `toLower`, `isValidChannelName`, `findChannel`, `findClientByNick`, `broadcast` | builds with the project flags |
-| 🟡 | 2 | `JOIN` for one channel. Done: create, first user = operator, `JOIN` line back to the client. Missing: see [What `JOIN` still needs](#what-join-still-needs) | `/join #42` opens a window in irssi with `@you` in the list, and the other members see the join |
+| 🟡 | 1c | Helpers. Done: `sendToChannel` (called `broadcast` in the plan); `findClientByNick` is on `main`. Missing: `toLower`, `isValidChannelName`, `findChannel` | builds with the project flags |
+| 🟡 | 2 | `JOIN` for one channel. Done: create, first user = operator, `JOIN` line to all members. Missing: see [What `JOIN` still needs](#what-join-still-needs) | `/join #42` opens a window in irssi with `@you` in the list, and the other members see the join |
 | ⬜ | 3 | `MODE #chan` → `324`, `MODE #chan b` → `368`, `WHO` → `315` | no `Unknown command` after a join |
 | ⬜ | 4 | `PRIVMSG #chan` + errors | two irssi users chat in `#42` |
-| ⬜ | 5 | `PART`, delete empty channel | after everyone leaves, the next one to join is operator |
+| ✅ | 5 | `PART`, delete empty channel | after everyone leaves, the next one to join is operator |
 | ⬜ | 6 | `QUIT` + remove the client from all channels when the connection drops | Ctrl+C in one `nc`: others see `QUIT`, no crash |
-| ⬜ | 7 | `NAMES`, `TOPIC` (read and set) | someone who joins later sees the topic |
+| 🟡 | 7 | `TOPIC` (read and set) ✅, `NAMES` missing | someone who joins later sees the topic |
 | ⬜ | 8 | `NICK` change sent to shared channels | the other client sees the new nick |
 | ⬜ | 9 | Lists (`JOIN #a,#b`), `NOTICE` | `nc` test |
 
-Do the disconnect part of 6 early: `JOIN` already stores fds, so a client that drops leaves its fd in the channel (known problem 8 in [implementation-status.md](implementation-status.md)).
+Do the disconnect part of 6 early: `JOIN` already stores fds, so a client that drops leaves its fd in the channel (see the known bugs in [how-it-works-now.md](how-it-works-now.md)).
 
 ### What `JOIN` still needs
 
-1. Send the `JOIN` line to **all** members, not only to the client that joins (`broadcast()`).
-2. After it, send `332` (only if there is a topic), `353` (member list, `@` before operators) and `366` (end of list).
-3. If the client is already in the channel, do nothing. Today it gets the `JOIN` line again.
+1. ✅ Send the `JOIN` line to **all** members, not only to the client that joins (`sendToChannel()`).
+2. After it, send `332` (only if there is a topic) ✅, then `353` (member list, `@` before operators) and `366` (end of list).
+3. If the client is already in the channel, do nothing. Today all members get the `JOIN` line again.
 4. Check the name: `JOIN 42` works today, it must give `476`.
 5. Use the lowercase name as the map key. Today `#a` and `#A` are two channels. In the `JOIN` line, send `getName()` (the name as first typed).
 6. Errors: `451` if not registered, `461` if there is no channel name. Today both are ignored.
@@ -166,12 +168,12 @@ Do the disconnect part of 6 early: `JOIN` already stores fds, so a client that d
 | Status | Command | Must handle |
 |---|---|---|
 | 🟡 | `PRIVMSG nick` / `#chan` | to a nick works, the rest is missing: `401`, `411`, `412`; to all channel members except sender; `403`, `404` |
-| 🟡 | `JOIN` | creates the channel and answers the client; the rest is in the list above: `451`, `461`, `476` (bad name); create channel, first user = operator; send `JOIN`, `332`, `353`, `366`. Step 9: `+i` `473`, `+k` `475`, `+l` `471` |
-| ⬜ | `PART` | `403`, `442`; broadcast; delete empty channel |
+| 🟡 | `JOIN` | creates the channel and tells all members; the rest is in the list above: `451`, `461`, `476` (bad name); create channel, first user = operator; send `JOIN` ✅, `332` ✅, `353`, `366`. Step 9: `+i` `473`, `+k` `475`, `+l` `471` |
+| ✅ | `PART` | `461`, `403`, `442`; optional reason; sent to all members incl. the one leaving; deletes the empty channel. Later: lists (`PART #a,#b`) |
 | ⬜ | `QUIT` / `NICK` broadcast | send to every user sharing a channel; remove from all channels |
 | ⬜ | `KICK` | `482`, `441`, `442`; broadcast incl. kicked user |
 | ⬜ | `INVITE` | `401`, `442`, `443`, `482` if `+i`; `341`; remember invite |
-| ⬜ | `TOPIC` | view `331`/`332`; change → `482` if `+t` and not op |
+| ✅ | `TOPIC` | `461`, `403`, `442`; view `331`/`332`; change or clear, sent to all members; `482` if `+t` and not op (not tested until `MODE +t` exists) |
 | ⬜ | `MODE #chan` (view) | `324` |
 | ⬜ | `MODE +i / -i` | |
 | ⬜ | `MODE +t / -t` | |

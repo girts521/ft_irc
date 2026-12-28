@@ -54,6 +54,10 @@ void Channel::setTopic(const std::string& topic) {
 	_topic = topic;
 }
 
+bool Channel::isTopicRestricted() const {
+	return _topicRestricted;
+}
+
 void Channel::addMember(int fd) {
 	_members.insert(fd);
 	_invited.erase(fd);
@@ -62,6 +66,7 @@ void Channel::addMember(int fd) {
 void Channel::removeMember(int fd) {
 	_members.erase(fd);
 	_operators.erase(fd);
+	_invited.erase(fd);
 }
 
 bool Channel::hasMember(int fd) const {

@@ -49,6 +49,7 @@ bool Server::handleCommand(Client& client, const Message& msg) {
 	if (cmd == "PRIVMSG")	return cmdPrivmsg(client, msg);
 	if (cmd == "JOIN")	return cmdJoin(client, msg);
 	if (cmd == "PART")	return cmdPart(client, msg);
+	if (cmd == "TOPIC")	return cmdTopic(client, msg);
 	// ignored for now: PASS (no password check yet), PONG (answer to our PING)
 	if (cmd == "PASS" || cmd == "PONG")	return true;
 
@@ -135,6 +136,10 @@ bool Server::cmdJoin(Client& client, const Message& msg) {
 	// irssi only opens the channel window when it gets this line
 	std::string line = ":" + client.getPrefix() + " JOIN " + name;
 	sendToChannel(_channels[name], line);
+
+	// show the topic, only to the client who just joined
+	if (!_channels[name].getTopic().empty())
+		sendNumeric(client, "332", name + " :" + _channels[name].getTopic());
 	return true;
 }
 
@@ -169,5 +174,46 @@ bool Server::cmdPart(Client& client, const Message& msg) {
 	it->second.removeMember(client.getFd());
 	if (it->second.hasNoMembers())
 		_channels.erase(it);
+	return true;
+}
+
+// TOPIC #42        -> show the topic (only to this client)
+// TOPIC #42 :hello -> change it, and tell everyone in the channel
+// TOPIC #42 :      -> clear it, and tell everyone in the channel
+// If the channel is +t, only operators can change or clear it.
+bool Server::cmdTopic(Client& client, const Message& msg) {
+	if (!client.isRegistered())
+		return true;
+	if (msg.params.empty()) {
+		sendNumeric(client, "461", "TOPIC :Not enough parameters");
+		return true;
+	}
+	const std::string& name = msg.params[0];
+	std::map<std::string, Channel>::iterator it = _channels.find(name);
+	if (it == _channels.end()) {
+		sendNumeric(client, "403", name + " :No such channel");
+		return true;
+	}
+	if (!it->second.hasMember(client.getFd())) {
+		sendNumeric(client, "442", name + " :You're not on that channel");
+		return true;
+	}
+
+	Channel& channel = it->second;
+	if (msg.params.size() == 1) {
+		if (channel.getTopic().empty())
+			sendNumeric(client, "331", name + " :No topic is set");
+		else
+			sendNumeric(client, "332", name + " :" + channel.getTopic());
+		return true;
+	}
+
+	if (channel.isTopicRestricted() && !channel.isOperator(client.getFd())) {
+		sendNumeric(client, "482", name + " :You're not channel operator");
+		return true;
+	}
+	channel.setTopic(msg.params[1]);
+	std::string line = ":" + client.getPrefix() + " TOPIC " + name + " :" + msg.params[1];
+	sendToChannel(channel, line);
 	return true;
 }

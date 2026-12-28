@@ -32,6 +32,7 @@ class Channel {
 		const	std::string&	getName() const;
 		const	std::string&	getTopic() const;
 		void					setTopic(const std::string& topic);
+		bool					isTopicRestricted() const;
 
 		void					addMember(int fd);
 		void					removeMember(int fd);

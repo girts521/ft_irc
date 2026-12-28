@@ -42,6 +42,7 @@ class Server {
 		bool	cmdPrivmsg(Client& client, const Message& msg);
 		bool	cmdJoin(Client& client, const Message& msg);
 		bool	cmdPart(Client& client, const Message& msg);
+		bool	cmdTopic(Client& client, const Message& msg);
 		bool	tryRegister(Client& client);
 
 	public:

@@ -161,25 +161,9 @@ alice and everyone sharing a channel with her:
 - Send it once to each client that shares a channel, **and once to alice herself** (irssi needs it to update its own name).
 - Right now `cmdNick` ignores NICK after registration. Step 8 is where that changes. Since nicks now matter to others, `433 Nickname is already in use` must also be checked.
 
-### Error replies for step 8
+### Reply codes
 
-Every numeric has the form `:ircserv <code> <your nick> <params> :<text>`; `sendNumeric()` already adds the first part.
-
-| Code | Name | When | Example text after the nick |
-|---|---|---|---|
-| 401 | ERR_NOSUCHNICK | PRIVMSG to a nick that does not exist | `bob :No such nick/channel` |
-| 403 | ERR_NOSUCHCHANNEL | PART/TOPIC/PRIVMSG to a channel that does not exist | `#42 :No such channel` |
-| 404 | ERR_CANNOTSENDTOCHAN | PRIVMSG to a channel you are not in | `#42 :Cannot send to channel` |
-| 411 | ERR_NORECIPIENT | `PRIVMSG` with no target | `:No recipient given (PRIVMSG)` |
-| 412 | ERR_NOTEXTTOSEND | `PRIVMSG #42` with no text | `:No text to send` |
-| 442 | ERR_NOTONCHANNEL | PART/TOPIC on a channel you are not in | `#42 :You're not on that channel` |
-| 451 | ERR_NOTREGISTERED | any channel command before registration | `:You have not registered` |
-| 461 | ERR_NEEDMOREPARAMS | `JOIN` or `PART` with no channel | `JOIN :Not enough parameters` |
-| 476 | ERR_BADCHANMASK | JOIN with a name that does not start with `#` | `42 :Bad Channel Mask` |
-
-And the normal replies: `331`, `332`, `353`, `366` (above).
-
-JOIN errors for step 9 (the checks go in JOIN, the data comes from MODE/INVITE): `471` channel full (`+l`), `473` invite only (`+i`), `475` bad key (`+k`).
+All codes with their meaning and exact text are in [commands-and-codes.md](commands-and-codes.md).
 
 ### Small replies irssi expects
 
@@ -232,57 +216,9 @@ The one rule this creates: **when a client is removed, it must be removed from e
 
 ### `includes/Channel.hpp`
 
-```cpp
-#ifndef CHANNEL_HPP
-# define CHANNEL_HPP
+Already built, see [Channel.hpp](../includes/Channel.hpp). Some names differ from this plan: `isEmpty()` is `hasNoMembers()`, `size()` is `getMemberCount()`, `_inviteOnly` is `_invitedOnly`, and the helper `broadcast()` is `sendToChannel()` in `Server`.
 
-# include <string>
-# include <set>
-# include <cstddef>
-
-class Channel {
-	private:
-		std::string		_name;		// as first typed, for display
-		std::string		_topic;
-		std::set<int>	_members;	// fds
-		std::set<int>	_operators;	// fds, subset of _members
-
-		// step 9 (default: all off)
-		std::set<int>	_invited;
-		bool			_inviteOnly;	// +i
-		bool			_topicRestricted;	// +t
-		std::string		_key;			// +k, empty = no key
-		size_t			_limit;			// +l, 0 = no limit
-
-	public:
-		Channel();
-		explicit Channel(const std::string& name);
-		Channel(const Channel& other);
-		Channel& operator=(const Channel& other);
-		~Channel();
-
-		const std::string&		getName() const;
-		const std::string&		getTopic() const;
-		void					setTopic(const std::string& topic);
-
-		// members
-		void					addMember(int fd);
-		void					removeMember(int fd);	// also removes from _operators and _invited
-		bool					hasMember(int fd) const;
-		bool					isEmpty() const;
-		size_t					size() const;
-		const std::set<int>&	getMembers() const;
-
-		// operators
-		void					addOperator(int fd);
-		void					removeOperator(int fd);
-		bool					isOperator(int fd) const;
-
-		// step 9: add getters/setters for the mode fields and invited list here
-};
-
-#endif
-```
+Still missing for step 9: `_key` (`+k`, empty = no key), `_limit` (`+l`, 0 = no limit), and getters/setters for the modes and the invite list.
 
 `Channel()` (default constructor) is needed because `std::map::operator[]` uses it. In C++98, `std::map` also needs the copy constructor and `operator=`; the defaults would work, but the 42 Orthodox Canonical Form wants them written.
 
