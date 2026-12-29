@@ -38,6 +38,30 @@ void Server::sendToChannel(const Channel& channel, const std::string& line, int 
 	}
 }
 
+// Send the member list of a channel, only to this client.
+// Example: ":ircserv 353 alice = #42 :@alice bob"
+// The channel only stores fds, so each fd is looked up in _clients to get
+// the nick. Nicks are separated by spaces, operators get "@" in front.
+// 353 = the list, 366 = end of the list
+void Server::sendNames(const Client& client, const Channel& channel) {
+	const std::set<int>&members = channel.getMembers();
+	std::string list;
+
+	for (std::set<int>::const_iterator it = members.begin(); it != members.end(); it++) {
+		std::map<int, Client>::iterator found = _clients.find(*it);
+		if (found == _clients.end())
+			continue;
+		if(!list.empty())
+			list += " ";
+		if(channel.isOperator(*it))
+			list += "@";
+		list += found->second.getNick();
+	}
+	sendNumeric(client, "353", "= " + channel.getName() + " :" + list);
+	sendNumeric(client, "366", channel.getName() + " :End of /NAMES list");
+}
+
+
 // Send ERROR and close the connection. Returns false so handlers can
 // `return disconnect(...)`: the client is gone afterwards.
 bool Server::disconnect(Client& client, const std::string& reason) {
@@ -222,6 +246,8 @@ bool Server::cmdJoin(Client& client, const Message& msg) {
 	// show the topic, only to the client who just joined
 	if (!_channels[name].getTopic().empty())
 		sendNumeric(client, "332", name + " :" + _channels[name].getTopic());
+	// send the member list (353 + 366), only to the client who just joined
+	sendNames(client, _channels[name]);
 	return true;
 }
 

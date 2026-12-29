@@ -30,6 +30,7 @@ class Server {
 		void	sendTo(const Client& client, const std::string& line);
 		void	sendNumeric(const Client& client, const std::string& code, const std::string& text);
 		void	sendToChannel(const Channel& channel, const std::string& line, int exceptFd = -1);
+		void	sendNames(const Client& client, const Channel& channel);
 		Client*	findClientByNick(const std::string& nick);
 		bool	disconnect(Client& client, const std::string& reason);
 
