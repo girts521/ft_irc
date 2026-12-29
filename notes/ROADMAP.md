@@ -2,9 +2,7 @@
 
 What the code does today, and the known bugs, are in [how-it-works-now.md](how-it-works-now.md). To see what works and what is missing, run `python3 tests/test_all.py`. All commands and reply codes are explained in [commands-and-codes.md](commands-and-codes.md).
 
-Last update: 28 Dec, after `TOPIC`.
-
-**On `main`, not merged into `hadrian-24/channel-class` yet:** `PASS` + password check, `findClientByNick()`, `disconnect()`, `433`, `451`, and the error replies of `NICK`, `USER`, `PING` and `PRIVMSG nick`. This file describes the channel branch without them.
+Last update: 29 Dec, after merging `main` into `hadrian-24/channel-class` and adding the member list to `JOIN`. This file describes that branch; the channel work is not in `main` yet.
 
 **Legend:** ✅ done · 🟡 partly done · ⬜ not started
 
@@ -16,8 +14,8 @@ Last update: 28 Dec, after `TOPIC`.
 | 4     | Split the loop into `acceptClient()` / `handleClientData(fd)` / `removeClient(fd)` | ✅                                                                   |
 | 5     | `Client` class + `std::map<int, Client>`                                           | ✅ only `_outBuf` / `_closing` missing (step 6)                      |
 | **6** | **Input buffering (lines on `\r\n`) + output buffer / `POLLOUT`**                  | 🟡 input side done, output side not started                         |
-| **7** | **Registration: `PASS` → `NICK` → `USER` → `001` (irssi becomes "connected")**     | 🟡 `Commands.cpp`: CAP/NICK/USER/PING + welcome work; PASS, errors, QUIT missing |
-| **8** | **Messaging: `JOIN`, `PRIVMSG`, `PART`, `QUIT` + `Channel` class**                 | **← now** 🟡 `Channel` class, `PART`, `TOPIC` and `sendToChannel()` work, members see who joins and leaves; no member list and no channel chat yet |
+| **7** | **Registration: `PASS` → `NICK` → `USER` → `001` (irssi becomes "connected")**     | 🟡 `Commands.cpp`: CAP/PASS/NICK/USER/PING + welcome and most errors work; `432`, nick change, QUIT missing |
+| **8** | **Messaging: `JOIN`, `PRIVMSG`, `PART`, `QUIT` + `Channel` class**                 | **← now** 🟡 `Channel` class, `PART`, `TOPIC` and `sendToChannel()` work, members see who joins and leaves, `JOIN` sends the member list; no channel chat and no `QUIT` yet |
 | 9     | Operator commands: `KICK`, `INVITE`, `TOPIC`, `MODE` (`i t k o l`)                 | 🟡 `TOPIC` done, the rest not started                                |
 | 10    | Testing, Makefile, README                                                          | ⬜                                                                   |
 
@@ -108,17 +106,18 @@ Code: `srcs/Commands.cpp` (`Server::` member functions). Replies go through `sen
 | Status | Command | Must handle |
 |---|---|---|
 | ✅ | `CAP LS` (sent by irssi) | answers `CAP * LS :` (no capabilities), `CAP END` ignored |
-| ⬜ | `PASS` | wrong → `464` + `ERROR :Closing Link: <host> (Password incorrect)` + disconnect; no param → `461`; after registering → `462`. Today PASS is accepted and ignored |
-| 🟡 | `NICK` | sets the nick before registering. Missing: `431`, `432` (max 30 chars, valid chars), `433` (taken, case-insensitive); nick change after registering |
-| 🟡 | `USER` | sets username + realname. Missing: `461` (< 4 params), `462` (again) |
-| 🟡 | Welcome `001`–`004` (+ `422` no MOTD) | sent after NICK + USER. Missing: password check before it (`464` + close if no/wrong PASS); optional `005` ISUPPORT (`NICKLEN=30 CHANTYPES=# PREFIX=(o)@ CHANMODES=,k,l,it`) |
-| ⬜ | Commands before registration | `451` (today unregistered clients get `421`) |
-| 🟡 | `PING` → `PONG` | works; missing `409` without param |
+| ✅ | `PASS` | wrong → `464` + `ERROR :Closing Link: <host> (Password incorrect)` + disconnect; no param → `461`; after registering → `462` |
+| 🟡 | `NICK` | sets the nick before registering; `431`, `433` (taken, case-insensitive). Missing: `432` (max 30 chars, valid chars); nick change after registering (ignored today) |
+| ✅ | `USER` | sets username + realname; `461` (< 4 params), `462` (again) |
+| ✅ | Welcome `001`–`004` (+ `422` no MOTD) | sent after PASS + NICK + USER; no PASS → `464` + close. Optional, not done: `005` ISUPPORT (`NICKLEN=30 CHANTYPES=# PREFIX=(o)@ CHANMODES=,k,l,it`) |
+| ✅ | Commands before registration | `451`, checked once in `handleCommand()`. Allow `QUIT` there once it exists |
+| ✅ | `PING` → `PONG` | `409` without param |
 | ⬜ | `QUIT` | `ERROR` + close (today it answers `421`). Broadcast to channels is step 8 |
 | ✅ | Unknown command | `421` |
-| ⬜ | `findClientByNick()` | `Server` helper, returns `Client*` or `NULL`, case-insensitive; used by `NICK` (`433`) and step 8 |
+| ✅ | `findClientByNick()` | `Server` helper, returns `Client*` or `NULL`, case-insensitive; used by `NICK` (`433`) and `PRIVMSG` |
+| ✅ | `disconnect()` | `Server` helper: sends `ERROR`, removes the client, returns `false` |
 
-`PRIVMSG <nick>` already works as a test helper (exact-match nick loop). Its errors `401`/`411`/`412` and `PRIVMSG #chan` (`403`/`404`) belong to step 8.
+`PRIVMSG <nick>` works, with its errors `401`/`411`/`412`. `PRIVMSG #chan` (`403`/`404`) belongs to step 8.
 
 ## Steps 8–9: channels and operators
 
@@ -141,13 +140,13 @@ It only holds data. Sending stays in `Server`.
 |---|---|---|---|
 | ✅ | 1a | `Channel` class, added to the `Makefile` | builds with the project flags |
 | ✅ | 1b | `std::map<std::string, Channel> _channels` in `Server` | builds with the project flags |
-| 🟡 | 1c | Helpers. Done: `sendToChannel` (called `broadcast` in the plan); `findClientByNick` is on `main`. Missing: `toLower`, `isValidChannelName`, `findChannel` | builds with the project flags |
-| 🟡 | 2 | `JOIN` for one channel. Done: create, first user = operator, `JOIN` line to all members. Missing: see [What `JOIN` still needs](#what-join-still-needs) | `/join #42` opens a window in irssi with `@you` in the list, and the other members see the join |
+| 🟡 | 1c | Helpers. Done: `sendToChannel` (called `broadcast` in the plan), `sendNames`, `findClientByNick`. Missing: `toLower`, `isValidChannelName`, `findChannel` | builds with the project flags |
+| 🟡 | 2 | `JOIN` for one channel. Done: create, first user = operator, `JOIN` line to all members, topic, member list. Missing: see [What `JOIN` still needs](#what-join-still-needs) | `/join #42` opens a window in irssi with `@you` in the list, and the other members see the join |
 | ⬜ | 3 | `MODE #chan` → `324`, `MODE #chan b` → `368`, `WHO` → `315` | no `Unknown command` after a join |
 | ⬜ | 4 | `PRIVMSG #chan` + errors | two irssi users chat in `#42` |
 | ✅ | 5 | `PART`, delete empty channel | after everyone leaves, the next one to join is operator |
 | ⬜ | 6 | `QUIT` + remove the client from all channels when the connection drops | Ctrl+C in one `nc`: others see `QUIT`, no crash |
-| 🟡 | 7 | `TOPIC` (read and set) ✅, `NAMES` missing | someone who joins later sees the topic |
+| 🟡 | 7 | `TOPIC` (read and set) ✅, `NAMES` missing (`sendNames()` is ready to use) | someone who joins later sees the topic |
 | ⬜ | 8 | `NICK` change sent to shared channels | the other client sees the new nick |
 | ⬜ | 9 | Lists (`JOIN #a,#b`), `NOTICE` | `nc` test |
 
@@ -156,19 +155,19 @@ Do the disconnect part of 6 early: `JOIN` already stores fds, so a client that d
 ### What `JOIN` still needs
 
 1. ✅ Send the `JOIN` line to **all** members, not only to the client that joins (`sendToChannel()`).
-2. After it, send `332` (only if there is a topic) ✅, then `353` (member list, `@` before operators) and `366` (end of list).
-3. If the client is already in the channel, do nothing. Today all members get the `JOIN` line again.
+2. ✅ After it, send `332` (only if there is a topic), then `353` (member list, `@` before operators) and `366` (end of list), with `sendNames()`.
+3. If the client is already in the channel, do nothing. Today all members get the `JOIN` line again, and the client gets the topic and list again.
 4. Check the name: `JOIN 42` works today, it must give `476`.
 5. Use the lowercase name as the map key. Today `#a` and `#A` are two channels. In the `JOIN` line, send `getName()` (the name as first typed).
-6. Errors: `451` if not registered, `461` if there is no channel name. Today both are ignored.
+6. Error `461` if there is no channel name. Today it is ignored. (`451` if not registered ✅, done in `handleCommand()`.)
 7. Later (build step 9): split `JOIN #a,#b`. Today it makes one channel called `#a,#b`.
 
 ### Commands
 
 | Status | Command | Must handle |
 |---|---|---|
-| 🟡 | `PRIVMSG nick` / `#chan` | to a nick works, the rest is missing: `401`, `411`, `412`; to all channel members except sender; `403`, `404` |
-| 🟡 | `JOIN` | creates the channel and tells all members; the rest is in the list above: `451`, `461`, `476` (bad name); create channel, first user = operator; send `JOIN` ✅, `332` ✅, `353`, `366`. Step 9: `+i` `473`, `+k` `475`, `+l` `471` |
+| 🟡 | `PRIVMSG nick` / `#chan` | to a nick ✅ with `401`, `411`, `412`. Missing: to all channel members except sender; `403`, `404` |
+| 🟡 | `JOIN` | create channel, first user = operator ✅; send `JOIN`, `332`, `353`, `366` ✅; `451` ✅. Missing: `461`, `476` (bad name) and the rest of the list above. Step 9: `+i` `473`, `+k` `475`, `+l` `471` |
 | ✅ | `PART` | `461`, `403`, `442`; optional reason; sent to all members incl. the one leaving; deletes the empty channel. Later: lists (`PART #a,#b`) |
 | ⬜ | `QUIT` / `NICK` broadcast | send to every user sharing a channel; remove from all channels |
 | ⬜ | `KICK` | `482`, `441`, `442`; broadcast incl. kicked user |

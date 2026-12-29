@@ -1,6 +1,6 @@
 # How ircserv works right now (and its known bugs)
 
-**The server listens, accepts clients, reads their bytes, cuts them into lines, parses each line and runs a first set of commands. A client that sends `NICK` + `USER` gets the welcome, so irssi connects. A client can also `JOIN` a channel, and leave it again with `PART`, and the other members see both. Members can read and change the topic with `TOPIC`. There is no member list and no channel chat yet. There's no password check and almost no error replies.**
+**The server listens, accepts clients, reads their bytes, cuts them into lines, parses each line and runs a first set of commands. A client that sends the right `PASS`, then `NICK` + `USER`, gets the welcome, so irssi connects. A client can also `JOIN` a channel, and leave it again with `PART`, and the other members see both. Whoever joins gets the topic and the member list. Members can read and change the topic with `TOPIC`. There is no channel chat and no `QUIT` yet.**
 
 ---
 
@@ -63,37 +63,41 @@ It doesn't remove the client from its channels yet (see the known bugs).
 When the server object is destroyed, `~Server()` closes all fds. (Ctrl+C skips that, but the OS closes them anyway.)
 
 ### Step 9: running the command (`Commands.cpp`)
-1. `handleCommand()` looks at `msg.command`: `CAP`, `NICK`, `USER`, `PING`, `PRIVMSG`, `JOIN`, `PART`, `TOPIC` each have their own function. `PASS` and `PONG` are ignored. Anything else → `421 Unknown command`.
+1. `handleCommand()` first checks registration: before the welcome, only `CAP`, `PASS`, `NICK`, `USER`, `PING` and `PONG` are allowed, anything else → `451`. Then it looks at `msg.command`: `CAP`, `PASS`, `NICK`, `USER`, `PING`, `PRIVMSG`, `JOIN`, `PART`, `TOPIC` each have their own function. `PONG` is ignored. Anything else → `421 Unknown command`.
 2. `CAP LS` → answers "no capabilities", so irssi doesn't wait.
-3. `NICK bob` / `USER bob 0 * :Bob` → saved in the `Client`. After each one, `tryRegister()` checks: nick and username both set? Then → `registered = true` and send `001`–`004` + `422` (welcome).
-4. `PING x` → `PONG x`, so irssi stays connected.
-5. `PRIVMSG bob :hi` → sent to the client called `bob` (a test helper for now).
-6. Every reply goes through `sendTo()`, which adds `\r\n` and calls `send()` directly. `sendNumeric()` builds `:ircserv <code> <nick or *> <text>`.
+3. `PASS pw` → correct: remembered in the `Client`. Wrong: `464`, then `disconnect()` sends `ERROR :Closing Link: ...` and removes the client.
+4. `NICK bob` / `USER bob 0 * :Bob` → saved in the `Client`. A nick that is already taken (upper/lower case doesn't matter) → `433`. After each one, `tryRegister()` checks: nick and username both set? No correct `PASS` before → `464` and disconnect. Otherwise → `registered = true` and send `001`–`004` + `422` (welcome). `NICK` after that is ignored for now.
+5. `PING x` → `PONG x`, so irssi stays connected.
+6. `PRIVMSG bob :hi` → `findClientByNick()` finds `bob` and the message is sent to him. Nobody with that nick → `401`, no target → `411`, no text → `412`.
+7. Every reply goes through `sendTo()`, which adds `\r\n` and calls `send()` directly. `sendNumeric()` builds `:ircserv <code> <nick or *> <text>`.
 
 ### Step 10: joining a channel (`cmdJoin`, `Commands.cpp`)
 The server keeps its channels in `std::map<std::string, Channel> _channels`, with the name as the key. A `Channel` (`Channel.cpp`) only holds data: name, topic, and the fds of its members and operators.
 
 `JOIN #42`:
-1. Client not registered, or no channel name → ignored.
+1. No channel name → ignored. (Not registered → `451`, already handled in `handleCommand()`.)
 2. `#42` doesn't exist yet → create it, add the client as a member, then make it operator.
 3. `#42` already exists → add the client as a normal member.
 4. Send `:bob!bob@127.0.0.1 JOIN #42` to every member with `sendToChannel()`, bob included. irssi opens the channel window when it gets this line.
 5. If the channel has a topic, send it to bob only (`332`).
+6. `sendNames()` sends the member list to bob only: `353` (`= #42 :@alice bob`, `@` = operator), then `366` (end of list). irssi fills its nick list from it.
 
-The client gets no member list yet. `PRIVMSG #42 :hi` does nothing yet.
+`PRIVMSG #42 :hi` doesn't work yet: the server looks for a client called `#42` and answers `401`.
+
+`sendNames(client, channel)` loops over the member fds, finds each nick in `_clients` and puts `@` in front of operators. The `NAMES` command can use it later.
 
 `sendToChannel(channel, line, exceptFd)` loops over the member fds, finds each `Client` in `_clients` and calls `sendTo()`. `exceptFd` is skipped; the default `-1` skips nobody. `PRIVMSG` will use it so the sender gets no copy.
 
 ### Step 11: leaving a channel (`cmdPart`, `Commands.cpp`)
 `PART #42 :bye` (the reason is optional):
-1. Client not registered → ignored. No channel name → `461`.
+1. No channel name → `461`.
 2. Channel doesn't exist → `403`. Client is not in it → `442`.
 3. Send `:bob!bob@127.0.0.1 PART #42 :bye` to every member. This comes **before** removing bob, so he gets it too and irssi closes the window.
 4. Remove bob from the members (and operators).
 5. Nobody left → delete the channel. The next one to join creates it again and becomes operator.
 
 ### Step 12: the topic (`cmdTopic`, `Commands.cpp`)
-1. Client not registered → ignored. No channel name → `461`. Channel doesn't exist → `403`. Client is not in it → `442`.
+1. No channel name → `461`. Channel doesn't exist → `403`. Client is not in it → `442`.
 2. `TOPIC #42` → shows the topic, only to this client: `332`, or `331` if there is none.
 3. `TOPIC #42 :hello` → saves the new topic and sends `:bob!bob@127.0.0.1 TOPIC #42 :hello` to every member, bob included.
 4. `TOPIC #42 :` → the same, but with an empty text: the topic is cleared.
@@ -119,7 +123,7 @@ Server::run ──► poll() waits ◄──────────────
              │                                              │
           appendData → extractLine → parseMessage           │
              │                                              │
-          handleCommand → cmdNick / cmdUser / cmdJoin / ... │
+          handleCommand → cmdPass / cmdNick / cmdJoin / ... │
              │                                              │
           sendTo → send() directly (no POLLOUT yet) ────────┘
 ```
@@ -134,10 +138,9 @@ What still has to be built is in [ROADMAP.md](ROADMAP.md).
 |---|---|---|
 | `run()` only checks `POLLIN` | A socket with only `POLLHUP`/`POLLERR` is never removed, so `poll()` returns at once forever and the CPU runs at 100% | check `POLLIN \| POLLHUP \| POLLERR` (step 6) |
 | 2nd `fcntl` in `acceptClient()` unchecked | If it fails, the client socket stays blocking and can freeze the server | if `< 0`: close it and return |
-| No password check | anyone can register without the password | `PASS` + check in `tryRegister()` (step 7) |
 | Client stays in its channels after it disconnects | its fd number is reused, so a new client could be member or operator of a channel it never joined | in `removeClient()`: remove the fd from every channel, delete empty channels (step 8) |
+| `JOIN` twice repeats everything | all members see the `JOIN` line again | already a member: return early (step 8) |
 | `JOIN` takes any name | `42` and `#a,#b` become channels; `#a` and `#A` are two channels | name check + lowercase key (step 8) |
-| Same nick twice allowed | two clients can both be `bob`; `PRIVMSG bob` goes to both | `433` + `findClientByNick()` (step 7) |
 | `sendTo()` uses `send()` directly | writes must go through `poll()` before evaluation | step 6 |
 | `sendTo()` / `sendNumeric()` take `const Client&` | `queue()` changes the client, so it can't be called on a `const Client&` | change both to `Client&` (step 6) |
 | An invite can outlive its client (matters from step 9) | `removeMember()` clears the invite only in channels the client is in. If an invited client disconnects before joining, a new client with the same fd is invited too | on disconnect: remove the fd from `_invited` in **every** channel (step 9) |
