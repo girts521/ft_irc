@@ -56,7 +56,8 @@ void Server::handleClientData(int fd) {
 
 	// 0 = client closed the connection, -1 = error
 	if (n <= 0) {
-		removeClient(fd);
+		// others in its channels see "QUIT :Connection closed" (client left without sending QUIT)
+		removeClient(fd, "Connection closed");
 		return;
 	}
 
@@ -82,10 +83,55 @@ void Server::handleClientData(int fd) {
 	}
 }
 
-void Server::removeClient(int fd) {
+// disconnects a client and forgets it
+// fd = the client's socket, reason = the text shown to others in the QUIT message
+void Server::removeClient(int fd, const std::string& reason) {
+	// look the client up by its fd (the map key)
+	std::map<int, Client>::iterator it = _clients.find(fd);
+	// end() means "not found": already removed, nothing to do
+	if (it == _clients.end())
+		return;
+	// build the QUIT message now, while the Client (and its prefix) still exists
+	// it->second is the Client (the map value)
+	std::string line = ":" + it->second.getPrefix() + " QUIT :" + reason;
+
+	// fds of everyone who shares a channel with this client
+	// a set keeps each fd once, so nobody gets the QUIT twice
+	std::set<int> recipients;
+	// ch->first is the channel name (the map key), ch->second is the Channel
+	std::map<std::string, Channel>::iterator ch = _channels.begin();
+	while (ch != _channels.end()) {
+		// only channels this client had joined matter
+		if (ch->second.hasMember(fd)) {
+			// remove the client first, so its own fd is not in the list copied below
+			ch->second.removeMember(fd);
+			// everyone left in the channel must see the QUIT
+			// reference: no copy of the set, just a short name for it
+			const std::set<int>& m = ch->second.getMembers();
+			// add all of them, fds already in recipients are ignored
+			recipients.insert(m.begin(), m.end());
+		}
+		// last member left: delete the channel
+		// ch++ moves ch to the next channel first, then erase gets the old position
+		// (erasing ch and doing ++ch after would use an invalid iterator)
+		if (ch->second.hasNoMembers())
+			_channels.erase(ch++);
+		else
+			++ch;
+	}
+	// send the QUIT once to each person collected above
+	// r points to an fd in the set, *r is the fd itself
+	for (std::set<int>::iterator r = recipients.begin(); r != recipients.end(); ++r) {
+		// sendTo() needs a Client, so look it up by its fd
+		std::map<int, Client>::iterator c = _clients.find(*r);
+		// safety check: never use c->second if the fd was not found
+			sendTo(c->second, line);
+	}
+	// close the socket: ends the connection and frees the fd number for reuse
 	close(fd);
-	// test: log disconnections
+	// log disconnections
 	std::cout << "client " << fd << " disconnected" << std::endl;
+	// delete the Client from the map: any Client& to it is now invalid
 	_clients.erase(fd);
 }
 

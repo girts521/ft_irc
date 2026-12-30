@@ -66,7 +66,8 @@ void Server::sendNames(const Client& client, const Channel& channel) {
 // `return disconnect(...)`: the client is gone afterwards.
 bool Server::disconnect(Client& client, const std::string& reason) {
 	sendTo(client, "ERROR :Closing Link: " + client.getHostname() + " (" + reason + ")");
-	removeClient(client.getFd());
+	// others in its channels see "QUIT :<reason>", after this `client` no longer exists
+	removeClient(client.getFd(), reason);
 	return false;
 }
 

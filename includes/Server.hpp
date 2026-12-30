@@ -24,7 +24,7 @@ class Server {
 
 		void acceptClient();
 		void handleClientData(int fd);
-		void removeClient(int fd);
+		void removeClient(int fd, const std::string& reason);
 
 		// shared helpers (Commands.cpp)
 		void	sendTo(const Client& client, const std::string& line);
