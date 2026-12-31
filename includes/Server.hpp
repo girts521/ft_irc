@@ -5,6 +5,7 @@
 # include <map>
 # include "Client.hpp"
 # include "Message.hpp"
+# include "Channel.hpp"
 
 // our name in the prefix of every reply, e.g. ":ircserv 001 bob :Welcome..."
 # define SERVER_NAME "ircserv"
@@ -16,17 +17,20 @@ class Server {
 		std::string	_password;
 		int			_fd;
 		std::map<int, Client> _clients;
+		std::map<std::string, Channel> _channels; // the server needs to remember which channels exist
 
 		Server(const Server& other);
 		Server& operator=(const Server& other);
 
 		void acceptClient();
 		void handleClientData(int fd);
-		void removeClient(int fd);
+		void removeClient(int fd, const std::string& reason);
 
 		// shared helpers (Commands.cpp)
 		void	sendTo(const Client& client, const std::string& line);
 		void	sendNumeric(const Client& client, const std::string& code, const std::string& text);
+		void	sendToChannel(const Channel& channel, const std::string& line, int exceptFd = -1);
+		void	sendNames(const Client& client, const Channel& channel);
 		Client*	findClientByNick(const std::string& nick);
 		bool	disconnect(Client& client, const std::string& reason);
 
@@ -40,6 +44,9 @@ class Server {
 		bool	cmdUser(Client& client, const Message& msg);
 		bool	cmdPing(Client& client, const Message& msg);
 		bool	cmdPrivmsg(Client& client, const Message& msg);
+		bool	cmdJoin(Client& client, const Message& msg);
+		bool	cmdPart(Client& client, const Message& msg);
+		bool	cmdTopic(Client& client, const Message& msg);
 		bool	tryRegister(Client& client);
 
 	public:
