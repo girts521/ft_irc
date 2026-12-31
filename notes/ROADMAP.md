@@ -2,7 +2,7 @@
 
 What the code does today, and the known bugs, are in [how-it-works-now.md](how-it-works-now.md). To see what works and what is missing, run `python3 tests/test_all.py`. All commands and reply codes are explained in [commands-and-codes.md](commands-and-codes.md).
 
-Last update: 29 Dec, after merging `main` into `hadrian-24/channel-class` and adding the member list to `JOIN`. This file describes that branch; the channel work is not in `main` yet.
+Last update: 31 Dec, after adding the channel cleanup and the `QUIT` line for lost connections (`removeClient()`). This file describes that branch; the channel work is not in `main` yet.
 
 **Legend:** ✅ done · 🟡 partly done · ⬜ not started
 
@@ -11,11 +11,11 @@ Last update: 29 Dec, after merging `main` into `hadrian-24/channel-class` and ad
 | 1     | Parse `<port> <password>`, ignore `SIGPIPE`                                        | ✅                                                                   |
 | 2     | `Server` class with `init()`                                                       | ✅                                                                   |
 | 3     | Move the loop into `Server::run()`                                                 | ✅                                                                   |
-| 4     | Split the loop into `acceptClient()` / `handleClientData(fd)` / `removeClient(fd)` | ✅                                                                   |
+| 4     | Split the loop into `acceptClient()` / `handleClientData(fd)` / `removeClient(fd, reason)` | ✅                                                                   |
 | 5     | `Client` class + `std::map<int, Client>`                                           | ✅ only `_outBuf` / `_closing` missing (step 6)                      |
 | **6** | **Input buffering (lines on `\r\n`) + output buffer / `POLLOUT`**                  | 🟡 input side done, output side not started                         |
 | **7** | **Registration: `PASS` → `NICK` → `USER` → `001` (irssi becomes "connected")**     | 🟡 `Commands.cpp`: CAP/PASS/NICK/USER/PING + welcome and most errors work; `432`, nick change, QUIT missing |
-| **8** | **Messaging: `JOIN`, `PRIVMSG`, `PART`, `QUIT` + `Channel` class**                 | **← now** 🟡 `Channel` class, `PART`, `TOPIC` and `sendToChannel()` work, members see who joins and leaves, `JOIN` sends the member list; no channel chat and no `QUIT` yet |
+| **8** | **Messaging: `JOIN`, `PRIVMSG`, `PART`, `QUIT` + `Channel` class**                 | **← now** 🟡 `Channel` class, `PART`, `TOPIC` and `sendToChannel()` work, members see who joins and leaves, `JOIN` sends the member list, a lost connection sends `QUIT` and cleans up the channels; no channel chat and no `QUIT` command yet |
 | 9     | Operator commands: `KICK`, `INVITE`, `TOPIC`, `MODE` (`i t k o l`)                 | 🟡 `TOPIC` done, the rest not started                                |
 | 10    | Testing, Makefile, README                                                          | ⬜                                                                   |
 
@@ -49,7 +49,7 @@ Each person builds whole features end to end, and the work alternates so both of
 | 3 🟡 | Message parser ✅ | Registration (#7) + numeric reply helper | Tested by hand with `nc` |
 | 4 | **Together:** connect parser + registration | | **irssi connects and shows the welcome** |
 | 5 🟡 | `Channel` class ✅ + `JOIN` 🟡 (#8) | `PRIVMSG` to users, then to channels (#8) | Two irssi users chat in `#42` |
-| 6 🟡 | `PART` ✅, `QUIT`, cleanup on disconnect (#8) | `PING`/`PONG`, `NICK` change while connected | Users leave/rejoin, server never crashes |
+| 6 🟡 | `PART` ✅, `QUIT` command ⬜, cleanup on disconnect ✅ (#8) | `PING`/`PONG`, `NICK` change while connected | Users leave/rejoin, server never crashes |
 | 7 🟡 | `KICK`, `INVITE` (#9) | `TOPIC` ✅ (#9) | Operator commands work, `482` for non-operators |
 | 8 | `MODE` `i` `t` `k` (#9) | `MODE` `o` `l` (#9) | All five flags work and show in `MODE #42` |
 | 9 | Test B's features | Test A's features | Each person tried to break the other's code |
@@ -78,7 +78,7 @@ Each person builds whole features end to end, and the work alternates so both of
 **`Server.cpp`, `run()`**
 - Building `pfds`: `events = POLLIN`, plus `POLLOUT` if `it->second.hasPendingOutput()`.
 - After `poll()`, per client fd:
-  - `revents & (POLLHUP | POLLERR)` → `removeClient(fd)`, `continue`.
+  - `revents & (POLLHUP | POLLERR)` → `removeClient(fd, "Connection closed")`, `continue`.
   - `revents & POLLIN` → `handleClientData(fd)`.
   - `revents & POLLOUT` → `handleClientWrite(fd)`, only if `_clients.find(fd) != _clients.end()` (the read may have removed it).
 
@@ -89,7 +89,7 @@ if (it == _clients.end())
     return;
 Client &c = it->second;
 ssize_t m = send(fd, c.getOutBuf().data(), c.getOutBuf().size(), 0);
-if (m <= 0) { removeClient(fd); return; }
+if (m <= 0) { removeClient(fd, "Connection closed"); return; }
 c.consumeOut(static_cast<size_t>(m));   // no loop, no errno
 ```
 
@@ -112,10 +112,10 @@ Code: `srcs/Commands.cpp` (`Server::` member functions). Replies go through `sen
 | ✅ | Welcome `001`–`004` (+ `422` no MOTD) | sent after PASS + NICK + USER; no PASS → `464` + close. Optional, not done: `005` ISUPPORT (`NICKLEN=30 CHANTYPES=# PREFIX=(o)@ CHANMODES=,k,l,it`) |
 | ✅ | Commands before registration | `451`, checked once in `handleCommand()`. Allow `QUIT` there once it exists |
 | ✅ | `PING` → `PONG` | `409` without param |
-| ⬜ | `QUIT` | `ERROR` + close (today it answers `421`). Broadcast to channels is step 8 |
+| ⬜ | `QUIT` | today it answers `421`. Needs a `cmdQuit` that calls `disconnect(client, reason)`: that already sends `ERROR`, tells the channels and closes. Also allow it before registration |
 | ✅ | Unknown command | `421` |
 | ✅ | `findClientByNick()` | `Server` helper, returns `Client*` or `NULL`, case-insensitive; used by `NICK` (`433`) and `PRIVMSG` |
-| ✅ | `disconnect()` | `Server` helper: sends `ERROR`, removes the client, returns `false` |
+| ✅ | `disconnect()` | `Server` helper: sends `ERROR`, calls `removeClient(fd, reason)` (the channels see `QUIT :<reason>`), returns `false` |
 
 `PRIVMSG <nick>` works, with its errors `401`/`411`/`412`. `PRIVMSG #chan` (`403`/`404`) belongs to step 8.
 
@@ -145,12 +145,10 @@ It only holds data. Sending stays in `Server`.
 | ⬜ | 3 | `MODE #chan` → `324`, `MODE #chan b` → `368`, `WHO` → `315` | no `Unknown command` after a join |
 | ⬜ | 4 | `PRIVMSG #chan` + errors | two irssi users chat in `#42` |
 | ✅ | 5 | `PART`, delete empty channel | after everyone leaves, the next one to join is operator |
-| ⬜ | 6 | `QUIT` + remove the client from all channels when the connection drops | Ctrl+C in one `nc`: others see `QUIT`, no crash |
+| 🟡 | 6 | Lost connection: `QUIT` line to shared channels, client removed from all channels, empty channels deleted ✅. Missing: the `QUIT` command | Ctrl+C in one `nc`: others see `QUIT`, no crash |
 | 🟡 | 7 | `TOPIC` (read and set) ✅, `NAMES` missing (`sendNames()` is ready to use) | someone who joins later sees the topic |
 | ⬜ | 8 | `NICK` change sent to shared channels | the other client sees the new nick |
 | ⬜ | 9 | Lists (`JOIN #a,#b`), `NOTICE` | `nc` test |
-
-Do the disconnect part of 6 early: `JOIN` already stores fds, so a client that drops leaves its fd in the channel (see the known bugs in [how-it-works-now.md](how-it-works-now.md)).
 
 ### What `JOIN` still needs
 
@@ -169,7 +167,7 @@ Do the disconnect part of 6 early: `JOIN` already stores fds, so a client that d
 | 🟡 | `PRIVMSG nick` / `#chan` | to a nick ✅ with `401`, `411`, `412`. Missing: to all channel members except sender; `403`, `404` |
 | 🟡 | `JOIN` | create channel, first user = operator ✅; send `JOIN`, `332`, `353`, `366` ✅; `451` ✅. Missing: `461`, `476` (bad name) and the rest of the list above. Step 9: `+i` `473`, `+k` `475`, `+l` `471` |
 | ✅ | `PART` | `461`, `403`, `442`; optional reason; sent to all members incl. the one leaving; deletes the empty channel. Later: lists (`PART #a,#b`) |
-| ⬜ | `QUIT` / `NICK` broadcast | send to every user sharing a channel; remove from all channels |
+| 🟡 | `QUIT` / `NICK` broadcast | `QUIT` ✅ in `removeClient()`: once to every user sharing a channel, then removed from all channels (the command itself is missing). `NICK` ⬜: once to every user sharing a channel |
 | ⬜ | `KICK` | `482`, `441`, `442`; broadcast incl. kicked user |
 | ⬜ | `INVITE` | `401`, `442`, `443`, `482` if `+i`; `341`; remember invite |
 | ✅ | `TOPIC` | `461`, `403`, `442`; view `331`/`332`; change or clear, sent to all members; `482` if `+t` and not op (not tested until `MODE +t` exists) |

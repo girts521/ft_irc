@@ -1,6 +1,6 @@
 # How ircserv works right now (and its known bugs)
 
-**The server listens, accepts clients, reads their bytes, cuts them into lines, parses each line and runs a first set of commands. A client that sends the right `PASS`, then `NICK` + `USER`, gets the welcome, so irssi connects. A client can also `JOIN` a channel, and leave it again with `PART`, and the other members see both. Whoever joins gets the topic and the member list. Members can read and change the topic with `TOPIC`. There is no channel chat and no `QUIT` yet.**
+**The server listens, accepts clients, reads their bytes, cuts them into lines, parses each line and runs a first set of commands. A client that sends the right `PASS`, then `NICK` + `USER`, gets the welcome, so irssi connects. A client can also `JOIN` a channel, and leave it again with `PART`, and the other members see both. Whoever joins gets the topic and the member list. Members can read and change the topic with `TOPIC`. When a client's connection is lost, the others in its channels see a `QUIT` line. There is no channel chat and no `QUIT` command yet.**
 
 ---
 
@@ -37,7 +37,7 @@
 
 ### Step 5: the client sends bytes (`handleClientData(fd)`)
 1. `recv()` up to 512 bytes.
-2. `0` = client closed, `-1` = error → `removeClient(fd)` (close + erase from map).
+2. `0` = client closed, `-1` = error → `removeClient(fd, "Connection closed")` (see Step 8).
 3. Otherwise → `client.appendData(buf, n)`.
 4. `while (client.extractLine(line))` takes out every complete line.
 5. `parseMessage(line, msg)` turns it into a `Message`. Empty lines are skipped.
@@ -57,15 +57,21 @@ TCP is a stream: one `recv` can hold half a command or three of them.
 - everything after ` :` is one last param, spaces included
 - Example: `privmsg #a :hi there` → `PRIVMSG ["#a", "hi there"]`
 
-### Step 8: a client leaves (`removeClient(fd)`)
-`close(fd)`, print, `_clients.erase(fd)`.
-It doesn't remove the client from its channels yet (see the known bugs).
+### Step 8: a client leaves (`removeClient(fd, reason)`)
+Called when the connection is lost (reason `Connection closed`) and by `disconnect()` (for example `Password incorrect`).
+1. Finds the client. Already removed → nothing to do.
+2. Builds the line `:bob!bob@127.0.0.1 QUIT :<reason>` now, while the `Client` still exists.
+3. Goes through all channels. If bob is a member: removes him, then adds the fds of the remaining members to `recipients`. A channel with nobody left is deleted.
+4. Sends the `QUIT` line to everyone in `recipients`. It is a `std::set<int>`, so someone who shares two channels with bob gets the line only once.
+5. `close(fd)`, print, `_clients.erase(fd)`. The fd number can now be reused by a new client, which is why bob had to leave all channels first.
+
+The `QUIT` command doesn't exist yet: it answers `421`.
 When the server object is destroyed, `~Server()` closes all fds. (Ctrl+C skips that, but the OS closes them anyway.)
 
 ### Step 9: running the command (`Commands.cpp`)
 1. `handleCommand()` first checks registration: before the welcome, only `CAP`, `PASS`, `NICK`, `USER`, `PING` and `PONG` are allowed, anything else → `451`. Then it looks at `msg.command`: `CAP`, `PASS`, `NICK`, `USER`, `PING`, `PRIVMSG`, `JOIN`, `PART`, `TOPIC` each have their own function. `PONG` is ignored. Anything else → `421 Unknown command`.
 2. `CAP LS` → answers "no capabilities", so irssi doesn't wait.
-3. `PASS pw` → correct: remembered in the `Client`. Wrong: `464`, then `disconnect()` sends `ERROR :Closing Link: ...` and removes the client.
+3. `PASS pw` → correct: remembered in the `Client`. Wrong: `464`, then `disconnect()` sends `ERROR :Closing Link: ...` and calls `removeClient(fd, reason)`.
 4. `NICK bob` / `USER bob 0 * :Bob` → saved in the `Client`. A nick that is already taken (upper/lower case doesn't matter) → `433`. After each one, `tryRegister()` checks: nick and username both set? No correct `PASS` before → `464` and disconnect. Otherwise → `registered = true` and send `001`–`004` + `422` (welcome). `NICK` after that is ignored for now.
 5. `PING x` → `PONG x`, so irssi stays connected.
 6. `PRIVMSG bob :hi` → `findClientByNick()` finds `bob` and the message is sent to him. Nobody with that nick → `401`, no target → `411`, no text → `412`.
@@ -138,11 +144,10 @@ What still has to be built is in [ROADMAP.md](ROADMAP.md).
 |---|---|---|
 | `run()` only checks `POLLIN` | A socket with only `POLLHUP`/`POLLERR` is never removed, so `poll()` returns at once forever and the CPU runs at 100% | check `POLLIN \| POLLHUP \| POLLERR` (step 6) |
 | 2nd `fcntl` in `acceptClient()` unchecked | If it fails, the client socket stays blocking and can freeze the server | if `< 0`: close it and return |
-| Client stays in its channels after it disconnects | its fd number is reused, so a new client could be member or operator of a channel it never joined | in `removeClient()`: remove the fd from every channel, delete empty channels (step 8) |
 | `JOIN` twice repeats everything | all members see the `JOIN` line again | already a member: return early (step 8) |
 | `JOIN` takes any name | `42` and `#a,#b` become channels; `#a` and `#A` are two channels | name check + lowercase key (step 8) |
 | `sendTo()` uses `send()` directly | writes must go through `poll()` before evaluation | step 6 |
 | `sendTo()` / `sendNumeric()` take `const Client&` | `queue()` changes the client, so it can't be called on a `const Client&` | change both to `Client&` (step 6) |
-| An invite can outlive its client (matters from step 9) | `removeMember()` clears the invite only in channels the client is in. If an invited client disconnects before joining, a new client with the same fd is invited too | on disconnect: remove the fd from `_invited` in **every** channel (step 9) |
+| An invite can outlive its client (matters from step 9) | `removeClient()` calls `removeMember()` (which also clears the invite) only for channels the client is in. If an invited client disconnects before joining, a new client with the same fd is invited too | in `removeClient()`: clear the fd from `_invited` in **every** channel (step 9) |
 | No clean shutdown on Ctrl+C | `~Server()` never runs | optional: SIGINT handler sets a flag, `while (g_running)` |
 

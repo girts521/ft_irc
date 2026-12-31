@@ -125,6 +125,7 @@ void Server::removeClient(int fd, const std::string& reason) {
 		// sendTo() needs a Client, so look it up by its fd
 		std::map<int, Client>::iterator c = _clients.find(*r);
 		// safety check: never use c->second if the fd was not found
+		if (c != _clients.end())
 			sendTo(c->second, line);
 	}
 	// close the socket: ends the connection and frees the fd number for reuse
